@@ -465,32 +465,34 @@ function shell(content) {
 }
 
 /* ============ Telas de acesso ============ */
-const loginCard = body => `<div class="login"><div class="login-card">
-    <div class="logo-disc"><img src="${LOGO}" alt="Logo da Associação Exemplo"></div>
-    <div style="display:grid;gap:6px"><div class="eyebrow">Secretaria</div><h1>Associação Exemplo</h1><p class="muted">Associados, mensalidades, carteirinhas e financeiro</p></div>
+// versão 2.4: entrada no mesmo desenho do Portal do Leitor da biblioteca (apresentação à esquerda, acesso à direita)
+const loginCard = (body, titulo = 'Entrar no sistema', sub = 'Associados, mensalidades, carteirinhas e financeiro.') => `<div class="lx-entrada">
+  <section class="lx-ent-arte" aria-hidden="true"><div class="lx-luz"></div><div class="lx-ent-arte-in"><p class="lx-eyebrow claro">Secretaria · Associação Exemplo</p>
+    <p class="lx-ent-frase">Cuidar da casa também é <em>caminho de luz.</em></p><p class="lx-ent-sub">O sistema da secretaria: associados, mensalidades, carteirinhas, agenda e muito mais.</p>
+    <ul class="lx-ent-trio"><li>${ic('users')}<span><b>Associados e funções</b>Cadastro completo de cada participante</span></li><li>${ic('coin')}<span><b>Mensalidades e cobrança</b>Com recibo e aviso de atraso</span></li><li>${ic('card')}<span><b>Carteirinhas</b>Com QR Code de validação</span></li></ul></div></section>
+  <section class="lx-ent-painel"><div class="lx-ent-card">
+    <div class="lx-ent-marca"><img src="${LOGO}" alt="Logo da Associação Exemplo"><div><span class="lx-eyebrow">Secretaria</span><b>Associação Exemplo</b></div></div>
+    <div class="lx-ent-tit"><h1>${titulo}</h1>${sub ? `<p>${sub}</p>` : ''}</div>
     ${body}
-    <p class="small muted"><a href="privacidade.html" target="_blank" rel="noopener">Política de privacidade</a> · <a href="validar.html">Validar uma carteirinha</a></p>
-  </div></div>`;
+    <p class="lx-ent-rodape"><a href="privacidade.html" target="_blank" rel="noopener">Política de privacidade</a> · <a href="validar.html">Validar uma carteirinha</a></p>
+  </div></section></div>`;
 function vLogin() {
   if (UI.login === 'loading') return loginCard(`<div class="spinner" role="status" aria-label="Carregando"></div><p class="muted">Validando acesso e carregando o cadastro…</p>`);
   if (UI.login === 'error') return loginCard(`<div class="note bad" style="text-align:left"><b>Não foi possível carregar o sistema</b><span>${esc(UI.errMsg)}</span></div><button class="btn primary" data-act="retryBoot">Tentar de novo</button><button class="btn ghost" data-act="loginReset">Entrar com outra conta</button>`);
   return loginCard(`${UI.loginMsg ? `<div class="note warn" style="text-align:left"><span>${esc(UI.loginMsg)}</span></div>` : ''}<div id="g-btn" class="g-btn" aria-label="Entrar com Google"></div>
-      <p class="small muted">O acesso é liberado apenas para operadores cadastrados pela secretaria da associação. O app nunca pede sua senha do Google.</p>`);
+      <p class="small muted">O acesso é liberado apenas para operadores cadastrados pela secretaria da associação. O app nunca pede sua senha do Google.</p>`, 'Acesso do operador', 'Entre com a conta Google cadastrada pela secretaria.');
 }
 function vDenied() {
-  return `<div class="login"><div class="login-card">
-    <div class="logo-disc" style="width:88px;height:88px"><img src="${LOGO}" alt=""></div>
-    <div class="note bad" style="text-align:left"><b>Esta conta não tem acesso</b><span>${esc(UI.deniedMsg)}</span></div>
+  return loginCard(`<div class="note bad" style="text-align:left"><b>Esta conta não tem acesso</b><span>${esc(UI.deniedMsg)}</span></div>
     <p class="muted small">Peça ao administrador para liberar este e-mail na lista de operadores. Nenhum dado foi carregado.</p>
-    <button class="btn primary" data-act="loginReset">Entrar com outra conta</button>
-  </div></div>`;
+    <button class="btn primary" data-act="loginReset" style="justify-self:start">Entrar com outra conta</button>`, 'Acesso não liberado', '');
 }
 function vSetup() {
   return loginCard(`<div class="note warn" style="text-align:left"><b>Sistema ainda não configurado</b><span>Preencha <span class="mono">API_URL</span> e <span class="mono">CLIENT_ID</span> no arquivo <span class="mono">config.js</span>, conforme o guia de implantação.</span></div>`);
 }
 
 const VIEWS = {};
-const kpiBox = (label, val, note, cls = '', act = '') => act
+const kpiBox = (label, val, note, cls = '', act = '') => (/^-?\s*R\$/.test(String(val)) && !/\bmoney\b/.test(cls) && (cls = (cls + ' money').trim()), act)
   ? `<button class="kpi ${cls}" ${act}><span class="k-label">${label}</span><span class="k-val">${val}</span><span class="k-note">${note}</span></button>`
   : `<div class="kpi ${cls}"><span class="k-label">${label}</span><span class="k-val">${val}</span><span class="k-note">${note}</span></div>`;
 
@@ -2222,14 +2224,14 @@ VIEWS.transparencia = {
           <div class="row-actions" style="display:flex;gap:6px;flex-wrap:wrap">${s.anexo ? `<button class="btn sm" data-act="tpAnexo" data-id="${s.id}">${ic('clip')} Ver anexo</button>` : ''}${tpPend(s) ? `${s.status === 'Enviado' ? `<button class="btn sm" data-act="tpResp" data-id="${s.id}" data-s="Em análise">Em análise</button>` : ''}<button class="btn sm primary" data-act="tpResp" data-id="${s.id}" data-s="Aprovado">${ic('check')} ${s.tipo === 'isencao' ? 'Aprovar isenção' : 'Marcar como feito'}</button><button class="btn sm" data-act="tpResp" data-id="${s.id}" data-s="Recusado">${ic('x')} Recusar</button>` : ''}</div></div>`).join('') || `<p class="muted">${TP.f === 'pend' ? 'Nenhum pedido em andamento.' : 'Nenhum pedido.'}</p>`}</div>`;
     } else if (TP.aba === 'docs') {
       corpo = `<form class="card" data-form="tpDoc" style="padding:14px;display:grid;gap:10px"><h2 style="margin:0;font-size:1.05rem">Publicar documento</h2>
-          <div class="note warn"><span>${ic('alert')} Confira se o documento não tem CPF, RG ou endereço completo. Atas com nomes e assinaturas podem ser publicadas.</span></div>
+          <div class="note warn"><span>${ic('alert')} Confira se o documento não tem CPF, RG ou endereço completo. Por decisão da Diretoria, atas, balancetes e demais informações financeiras não vão para o portal.</span></div>
           <div class="grid-2" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px"><label class="field"><span>Título</span><input id="td-tit" maxlength="150" required></label>
-          <label class="field"><span>Tipo</span><select id="td-tipo">${['Estatuto', 'Ata', 'Balancete', 'Outro'].map(t => `<option>${t}</option>`).join('')}</select></label>
+          <label class="field"><span>Tipo</span><select id="td-tipo">${['Estatuto', 'Outro'].map(t => `<option value="${t}">${t === 'Outro' ? 'Outro (sem informação financeira)' : t}</option>`).join('')}</select></label>
           <label class="field"><span>Data do documento</span><input type="date" id="td-data" value="${TODAY()}"></label>
           <label class="field"><span>Arquivo (PDF ou foto, até 6 MB)</span><input type="file" id="td-arq" accept="application/pdf,image/jpeg,image/png" required></label></div>
           <div><button class="btn primary">${ic('plus')} Publicar no portal</button></div></form>
         <div class="table-wrap cards" style="margin-top:12px"><table><thead><tr><th>Documento</th><th>Tipo</th><th>Data</th><th>Publicado</th><th></th></tr></thead><tbody>
-        ${d.docs.map(x => `<tr><td data-label="Documento"><b>${esc(x.titulo)}</b></td><td data-label="Tipo">${esc(x.tipo)}</td><td data-label="Data">${fmtD(x.data)}</td><td data-label="Publicado" class="small">${fmtStamp(x.publicadoEm)}<br><span class="muted">${esc(x.por)}</span></td>
+        ${d.docs.map(x => `<tr><td data-label="Documento"><b>${esc(x.titulo)}</b></td><td data-label="Tipo">${esc(x.tipo)}${x.tipo === 'Estatuto' || x.tipo === 'Outro' ? '' : ' ' + pill('Não aparece no portal', 'mute')}</td><td data-label="Data">${fmtD(x.data)}</td><td data-label="Publicado" class="small">${fmtStamp(x.publicadoEm)}<br><span class="muted">${esc(x.por)}</span></td>
           <td><button class="btn sm" data-act="tpDocVer" data-id="${x.id}">Ver</button>${adm ? ` <button class="btn sm" data-act="tpDocRem" data-id="${x.id}">${ic('x')} Retirar</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="5" class="muted">Nenhum documento publicado.</td></tr>'}</tbody></table></div>`;
     } else if (TP.aba === 'secoes' && adm) {
       corpo = `<p class="small muted">Oculto: some do menu. Em manutenção: aparece com a mensagem abaixo. O portal inteiro liga e desliga em Configurações · Módulos.</p>
