@@ -171,6 +171,18 @@ function semearBiblioteca(gas, ADM) {
   };
   emp(uid[0], 'Dom Casmurro', dia(1)); emp(uid[0], 'Contos Infantis Clássicos', dia(9));
   emp(uid[1], 'Os Sertões', dia(10)); emp(uid[2], 'Iracema', dia(14)); emp(uid[3], 'Dom Quixote', dia(5), false);
+  // estantes e endereços (WMS): 3 módulos de 7 prateleiras com 2 vãos, livros alocados por estante e prateleira
+  ['Módulo 1', 'Módulo 2', 'Módulo 3'].forEach(nome => call('estante.salvar', { nome, niveis: 7, vaos: 2, capacidade: 30 }));
+  const boot = gas.post({ token: ADM, action: 'bootstrap', payload: {} }).data.result;
+  const modDe = { A: 'M1', B: 'M2', C: 'M3', D: 'M3' };
+  obras.forEach(([titulo, , , , , , local], i) => {
+    const o = (boot.obras || []).find(x => x.titulo === titulo); if (!o) return;
+    const m = /Estante (\w) · Prateleira (\d)/.exec(local); if (!m) return;
+    const nivel = m[1] === 'D' ? 5 + +m[2] : 2 + +m[2];
+    const enderecoId = 'END-' + modDe[m[1]] + '-' + nivel + '-' + (i % 2 ? 'D' : 'E');
+    const ids = (boot.exemplares || []).filter(e => e.obraId === o.id && e.status !== 'Baixado').map(e => e.id);
+    if (ids.length) call('exemplar.endereco', { ids, enderecoId });
+  });
   // acesso do leitor de demonstração ao portal (CPF e senha mostrados na faixa)
   const cod = uid[0] && call('leitor.gerarCodigo', { userId: uid[0] });
   let tokenLeitor = '';
