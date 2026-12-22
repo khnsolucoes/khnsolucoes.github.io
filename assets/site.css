@@ -289,3 +289,6 @@ button.chat-wa{font:inherit;font-size:13px;font-weight:600;cursor:pointer}
 .depo .quem-depo{display:flex;flex-direction:column;gap:2px}
 .depo figcaption strong{color:#fff;font-size:15px}
 .detail .depo{max-width:860px}
+
+.quem{flex-direction:row;align-items:center;gap:24px}.quem-foto{width:120px;height:120px;border-radius:50%;flex:none;object-fit:cover;border:2px solid rgba(34,199,255,.35)}.quem-txt{display:flex;flex-direction:column;gap:12px}
+@media(max-width:640px){.quem{flex-direction:column;align-items:flex-start}.quem-foto{width:96px;height:96px}}
