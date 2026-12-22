@@ -33,11 +33,11 @@
 <main id="conteudo">
 <div class="deco" aria-hidden="true" style="top:-120px;left:-160px;width:520px;height:260px"></div><div class="deco" aria-hidden="true" style="top:640px;right:-200px;width:620px;height:180px"></div>
 <section class="page-hero" style="padding-bottom:8px"><div class="wrap section-head"><p class="eyebrow in">Orçamento</p><h1 class="h1 in d1">Conte o que você precisa.</h1><p class="lead in d2">Responda algumas perguntas rápidas aqui no chat. Respondemos com uma proposta e, se fizer sentido, um protótipo para você ver antes de decidir.</p></div></section>
-<section class="section" style="padding-top:24px"><div class="wrap"><div id="chat-embutido" class="chat-embutido in d3"><noscript><p class="lead">Para usar o chat, ative o JavaScript, ou use o formulário abaixo.</p></noscript></div>
+<section class="section" id="area-chat" style="padding-top:24px"><div class="wrap"><div id="chat-embutido" class="chat-embutido in d3"><noscript><p class="lead">Para usar o chat, ative o JavaScript, ou use o formulário abaixo.</p></noscript></div>
 <p class="chat-alt"><a href="#formulario">Prefere preencher um formulário?</a></p></div></section>
 <section class="section" id="formulario" style="padding-top:8px"><div class="wrap"><div class="box">
 <div class="contact">
-<h2 style="font-size:22px">Prefere um formulário?</h2>
+<h2 id="formulario-titulo" style="font-size:22px" tabindex="-1">Formulário de orçamento</h2>
 <p style="margin:0;color:var(--muted)">Preencha os campos e enviamos o retorno pelo canal que você escolher. Se quiser, escreva para <a href="mailto:khnsolucoes@gmail.com">khnsolucoes@gmail.com</a>.</p>
 </div>
 <div class="form-col">
@@ -59,6 +59,7 @@
 <p id="form-erro" class="msg-err" role="alert" tabindex="-1" hidden></p>
 <button class="btn" type="submit" style="align-self:flex-start">Enviar pedido de orçamento</button>
 </form>
+<p class="chat-alt chat-volta" hidden><a href="#area-chat">Prefere usar o chat?</a></p>
 <div id="form-ok" class="ok" role="status" tabindex="-1" hidden>
 <strong>Pedido recebido.</strong>
 <span style="color:var(--soft)">Obrigado! Entraremos em contato pelo canal que você escolheu.</span>
