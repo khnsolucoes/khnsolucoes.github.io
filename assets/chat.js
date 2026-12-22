@@ -92,19 +92,44 @@
     } else abrirBtn.focus();
   }
 
-  function msg(txt, de) {
+  /* Respostas do assistente entram numa fila: cada uma mostra "digitando…" antes de aparecer */
+  var fila = Promise.resolve();
+  var reduz = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  function rolar() { lista.scrollTop = lista.scrollHeight; }
+  function bolha(txt, de) {
     var b = el('div', { class: 'chat-msg ' + (de === 'eu' ? 'eu' : 'bot') });
     if (typeof txt === 'string') b.textContent = txt; else b.appendChild(txt);
-    lista.appendChild(b);
-    lista.scrollTop = lista.scrollHeight;
+    lista.appendChild(b); rolar();
     return b;
+  }
+  function indicador() {
+    var d = el('div', { class: 'chat-msg bot chat-digitando', 'aria-label': 'Assistente digitando' }, [el('span'), el('span'), el('span')]);
+    lista.appendChild(d); rolar();
+    return d;
+  }
+  function tempo(txt) {
+    var n = typeof txt === 'string' ? txt.length : (txt.textContent || '').length;
+    return reduz ? 150 : Math.min(2200, 550 + n * 14);
+  }
+  function msg(txt, de) {
+    if (de === 'eu') return bolha(txt, 'eu');
+    fila = fila.then(function () {
+      return new Promise(function (ok) {
+        var d = indicador();
+        setTimeout(function () { d.remove(); bolha(txt); setTimeout(ok, reduz ? 0 : 180); }, tempo(txt));
+      });
+    });
+    return fila;
   }
   function opcoes(lst) {
     ops.innerHTML = '';
-    (lst || []).forEach(function (o) {
-      ops.appendChild(el('button', { type: 'button', class: 'chat-op', text: o[1], onclick: function () { escolher(o[0], o[1]); } }));
+    fila = fila.then(function () {
+      ops.innerHTML = '';
+      (lst || []).forEach(function (o) {
+        ops.appendChild(el('button', { type: 'button', class: 'chat-op', text: o[1], onclick: function () { escolher(o[0], o[1]); } }));
+      });
+      rolar();
     });
-    lista.scrollTop = lista.scrollHeight;
   }
   function ir(no) {
     var n = NOS[no] || NOS.nao;
@@ -197,20 +222,20 @@
     msg('Aceito e enviar', 'eu');
     opcoes([]);
     if (!cfg.apiUrl) { lead = null; msg('O envio está indisponível agora. Fale com a gente pelo WhatsApp:'); msg(link('Abrir conversa no WhatsApp', WA_URL, true)); return opcoes(MENU); }
-    var aguarde = msg('Enviando…');
+    var aguarde = indicador();
     var dados = { nome: lead.nome, empresa: '', whatsapp: lead.whatsapp || '', email: lead.email || '', tipo: lead.tipo, mensagem: lead.mensagem || '',
       contato: lead.contato, lgpd: true, site: '', origem: 'chat ' + location.pathname, requestId: lead.requestId };
     fetch(cfg.apiUrl, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(dados) })
       .then(function (r) { return r.json(); })
       .then(function (r) {
-        aguarde.remove();
         if (!r || !r.ok) throw new Error((r && r.error) || 'falha');
+        aguarde.remove();
         lead = null;
         msg('Pedido registrado! Protocolo ' + r.protocolo + '. Vamos responder pelo ' + (dados.contato === 'E-mail' ? 'e-mail' : 'WhatsApp') + ' informado.');
         opcoes([['menu', 'Outras dúvidas'], ['wa', 'Falar no WhatsApp']]);
       })
       .catch(function (err) {
-        aguarde.remove();
+        if (aguarde.parentNode) aguarde.remove();
         var txt = err && err.message && err.message !== 'falha' && err.name !== 'TypeError' ? err.message : 'Não consegui enviar agora.';
         msg(txt + ' Você pode tentar de novo ou falar pelo WhatsApp.');
         lead.etapa = 'lgpd';
