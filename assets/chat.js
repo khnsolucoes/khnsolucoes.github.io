@@ -1,6 +1,6 @@
 /* KHN Soluções — assistente do site (respostas prontas, sem IA).
- * Responde às dúvidas mais comuns, leva ao WhatsApp e registra pedidos de orçamento
- * pela mesma API do formulário (planilha + aviso por e-mail). */
+ * Responde às dúvidas mais comuns, registra pedidos de orçamento e faz a triagem
+ * antes de levar o cliente ao WhatsApp (resumo registrado na planilha pela mesma API). */
 (function () {
   'use strict';
   var WHATS = '5554996164144';
@@ -58,12 +58,13 @@
 
   var raiz, painel, lista, ops, form, campo, enviarBtn, abrirBtn, aberto = false, iniciado = false;
   var lead = null; // coleta do orçamento em andamento
+  var triagem = null; // triagem para o WhatsApp em andamento
 
   function montar() {
     abrirBtn = el('button', { type: 'button', class: 'chat-fab', 'aria-label': 'Abrir o assistente da KHN', 'aria-expanded': 'false', 'aria-controls': 'chat-painel', onclick: alternar });
     abrirBtn.innerHTML = ICONE + '<span>Fale conosco</span>';
     var fechar = el('button', { type: 'button', class: 'chat-x', 'aria-label': 'Fechar o assistente', onclick: alternar, text: '×' });
-    var wa = el('a', { class: 'chat-wa', href: WA_URL, target: '_blank', rel: 'noopener', 'aria-label': 'Falar no WhatsApp' });
+    var wa = el('button', { type: 'button', class: 'chat-wa', 'aria-label': 'Falar no WhatsApp', onclick: function () { if (!triagem) { msg('Falar no WhatsApp', 'eu'); iniciarTriagem(); } } });
     wa.innerHTML = ICONE_WA + '<span>WhatsApp</span>';
     lista = el('div', { class: 'chat-lista', role: 'log', 'aria-live': 'polite', 'aria-label': 'Conversa' });
     ops = el('div', { class: 'chat-ops', role: 'group', 'aria-label': 'Respostas sugeridas' });
@@ -79,6 +80,20 @@
     raiz = el('div', { class: 'chat-raiz' }, [painel, abrirBtn]);
     document.body.appendChild(raiz);
     document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && aberto) alternar(); });
+    /* Links de WhatsApp do site (rodapé, página de orçamento) passam pela triagem */
+    document.addEventListener('click', function (e) {
+      var a = e.target.closest && e.target.closest('a[href*="wa.me/' + WHATS + '"]');
+      if (!a || raiz.contains(a)) return;
+      e.preventDefault();
+      abrirParaWhatsApp();
+    });
+  }
+  function abrirParaWhatsApp() {
+    if (!aberto) { iniciado = true; alternar(); }
+    if (triagem) return;
+    lead = null;
+    msg('Falar no WhatsApp', 'eu');
+    iniciarTriagem();
   }
 
   function alternar() {
@@ -137,6 +152,7 @@
     opcoes(n.ops);
   }
   function escolher(id, rotulo) {
+    if (triagem) return escolhaTriagem(id, rotulo);
     if (lead && lead.etapa === 'tipo' && TIPOS.indexOf(id) >= 0) return respostaLead(id);
     if (lead && lead.etapa === 'msg' && id === 'pular') return respostaLead('');
     if (lead && lead.etapa === 'lgpd') {
@@ -146,7 +162,8 @@
     if (id === 'cancelar-lead') { lead = null; msg(rotulo, 'eu'); msg('Tudo bem.'); campo.placeholder = 'Escreva sua dúvida…'; return opcoes(MENU); }
     msg(rotulo, 'eu');
     if (id === 'menu') { opcoes(MENU); return msg('Escolha uma opção:'); }
-    if (id === 'wa') { msg(link('Abrir conversa no WhatsApp', WA_URL, true)); return opcoes([['orc', 'Prefiro deixar meu contato aqui'], ['menu', 'Outras dúvidas']]); }
+    if (id === 'wa') return iniciarTriagem();
+    if (id === 'wa-pedido') { msg(link('Abrir conversa no WhatsApp', ultimoWa, true)); return opcoes([['menu', 'Outras dúvidas']]); }
     if (LINKS[id]) { location.href = LINKS[id]; return; }
     if (id === 'orc') return iniciarLead();
     ir(id);
@@ -160,10 +177,11 @@
     var t = campo.value.trim();
     if (!t) return;
     campo.value = '';
+    if (triagem) { msg(t, 'eu'); return respostaTriagem(t); }
     if (lead) { msg(t, 'eu'); return respostaLead(t); }
     msg(t, 'eu');
     for (var i = 0; i < PALAVRAS.length; i++) if (PALAVRAS[i][0].test(t)) {
-      if (PALAVRAS[i][1] === 'wa') { msg(link('Abrir conversa no WhatsApp', WA_URL, true)); return opcoes(MENU); }
+      if (PALAVRAS[i][1] === 'wa') return iniciarTriagem();
       return ir(PALAVRAS[i][1]);
     }
     ir('nao');
@@ -230,9 +248,11 @@
       .then(function (r) {
         if (!r || !r.ok) throw new Error((r && r.error) || 'falha');
         aguarde.remove();
+        ultimoWa = waLink(['Olá! Vim pelo site da KHN Soluções e registrei um pedido de orçamento.', '*Protocolo:* ' + r.protocolo, '*Nome:* ' + dados.nome,
+          '*Solução:* ' + rotuloTipo(dados.tipo)].concat(dados.mensagem ? ['*Preciso:* ' + dados.mensagem] : []).join('\n'));
         lead = null;
         msg('Pedido registrado! Protocolo ' + r.protocolo + '. Vamos responder pelo ' + (dados.contato === 'E-mail' ? 'e-mail' : 'WhatsApp') + ' informado.');
-        opcoes([['menu', 'Outras dúvidas'], ['wa', 'Falar no WhatsApp']]);
+        opcoes([['menu', 'Outras dúvidas'], ['wa-pedido', 'Falar no WhatsApp']]);
       })
       .catch(function (err) {
         if (aguarde.parentNode) aguarde.remove();
@@ -241,6 +261,160 @@
         lead.etapa = 'lgpd';
         opcoes([['aceito', 'Tentar de novo'], ['wa', 'Falar no WhatsApp']]);
       });
+  }
+
+
+  /* ---------- triagem antes do WhatsApp ---------- */
+  var ultimoWa = WA_URL;
+  function waLink(texto) { return 'https://wa.me/' + WHATS + '?text=' + encodeURIComponent(texto); }
+  function rotuloTipo(t) { return t && t !== 'Outro' ? 'KHN ' + t : 'Outro / não sei'; }
+  var SN = ['Sim', 'Não'], SNN = ['Sim', 'Não', 'Não sei'];
+  /* q: pergunta · r: rótulo no resumo · ops: botões (texto digitado também vale) · pular: aceita "Pular" · min: tamanho mínimo do texto */
+  var COMUM_INI = [
+    { k: 'nome', q: 'Vou fazer algumas perguntas rápidas para a nossa conversa no WhatsApp já começar com o que você precisa. Qual é o seu nome?', r: 'Nome', min: 2, ph: 'Seu nome' },
+    { k: 'whats', q: 'Qual é o seu WhatsApp com DDD?', r: 'WhatsApp', ph: 'Ex.: 54 99999-9999', valida: function (v) { return v.replace(/\D/g, '').length >= 10 ? '' : 'Informe o número com DDD (ex.: 54 99999-9999).'; } },
+    { k: 'empresa', q: 'Qual é a sua empresa e o ramo?', r: 'Empresa', pular: true, ph: 'Ex.: Doceria Bom Gosto, confeitaria' },
+    { k: 'cidade', q: 'De qual cidade você é?', r: 'Cidade', pular: true, ph: 'Ex.: Passo Fundo/RS' },
+    { k: 'tipo', q: 'Que tipo de sistema você procura?', r: 'Solução', ops: TIPOS.map(function (t) { return t === 'Outro' ? 'Outro / não sei' : t; }) }
+  ];
+  var ESPECIFICAS = {
+    Agenda: [
+      { k: 'a1', q: 'Que tipo de atendimento você faz?', r: 'Atendimento', min: 2, ph: 'Ex.: massagem, salão, consultório' },
+      { k: 'a2', q: 'Quantos atendimentos por semana, mais ou menos?', r: 'Atendimentos por semana', ops: ['Até 20', '20 a 50', 'Mais de 50'] },
+      { k: 'a3', q: 'Quer que o cliente receba a confirmação pelo WhatsApp?', r: 'Confirmação pelo WhatsApp', ops: SNN },
+      { k: 'a4', q: 'Você vende pacotes de sessões?', r: 'Pacotes', ops: SN }
+    ],
+    Encomendas: [
+      { k: 'e1', q: 'O que você vende?', r: 'Produtos', min: 2, ph: 'Ex.: bolos, doces, salgados' },
+      { k: 'e2', q: 'Tem cardápio fixo?', r: 'Cardápio fixo', ops: ['Sim', 'Não', 'Em parte'] },
+      { k: 'e3', q: 'Faz encomendas personalizadas?', r: 'Personalizadas', ops: SN },
+      { k: 'e4', q: 'Faz entrega ou só retirada?', r: 'Entrega', ops: ['Entrega', 'Só retirada', 'Os dois'] }
+    ],
+    'Contábil': [
+      { k: 'c1', q: 'Quantos clientes o escritório atende?', r: 'Clientes do escritório', ops: ['Até 30', '30 a 100', 'Mais de 100'] },
+      { k: 'c2', q: 'Quer um portal para os clientes enviarem e receberem documentos?', r: 'Portal do cliente', ops: SNN },
+      { k: 'c3', q: 'Quais documentos mais circulam com os clientes?', r: 'Documentos', pular: true, ph: 'Ex.: notas, guias, contratos' }
+    ],
+    Acervo: [
+      { k: 'b1', q: 'Que tipo de acervo?', r: 'Acervo', ops: ['Livros', 'Documentos', 'Mídias', 'Misto'] },
+      { k: 'b2', q: 'Quantos itens, mais ou menos?', r: 'Itens', ops: ['Até 500', '500 a 5 mil', 'Mais de 5 mil'] },
+      { k: 'b3', q: 'Faz empréstimos?', r: 'Empréstimos', ops: SN },
+      { k: 'b4', q: 'Vai ter conteúdo digital (PDF, áudio ou vídeo)?', r: 'Conteúdo digital', ops: ['Sim', 'Não', 'Talvez'] }
+    ],
+    Associados: [
+      { k: 's1', q: 'Quantos associados, mais ou menos?', r: 'Associados', ops: ['Até 100', '100 a 500', 'Mais de 500'] },
+      { k: 's2', q: 'Cobra mensalidade dos associados?', r: 'Mensalidade', ops: SN },
+      { k: 's3', q: 'Precisa de prestação de contas pública?', r: 'Prestação de contas', ops: SNN }
+    ],
+    Outro: [
+      { k: 'o1', q: 'Conte em poucas palavras o que você precisa.', r: 'Preciso', min: 5, ph: 'Descreva o que precisa' }
+    ]
+  };
+  var COMUM_FIM = [
+    { k: 'pessoas', q: 'Quantas pessoas da sua equipe vão usar o sistema?', r: 'Usuários', ops: ['Só eu', '2 a 5', 'Mais de 5'] },
+    { k: 'hoje', q: 'Como você controla isso hoje?', r: 'Hoje usa', ops: ['Papel ou caderno', 'Planilha', 'Outro sistema', 'Nada ainda'] },
+    { k: 'prazo', q: 'Para quando você precisa?', r: 'Prazo', ops: ['Urgente', 'Próximo mês', 'Só pesquisando'] },
+    { k: 'horario', q: 'Qual o melhor horário para falarmos?', r: 'Melhor horário', ops: ['Manhã', 'Tarde', 'Noite', 'Qualquer horário'] },
+    { k: 'extra', q: 'Quer acrescentar mais alguma informação?', r: 'Observações', pular: true, ph: 'Escreva aqui (opcional)' }
+  ];
+
+  function iniciarTriagem() {
+    lead = null;
+    triagem = { passos: COMUM_INI.slice(), i: 0, resp: {}, requestId: idPedido() };
+    perguntar();
+  }
+  function passoAtual() { return triagem.passos[triagem.i]; }
+  function perguntar() {
+    var p = passoAtual();
+    msg(p.q);
+    var bt = (p.ops || []).map(function (o) { return ['tri:' + o, o]; });
+    if (p.pular) bt.push(['tri-pular', 'Pular']);
+    bt.push(['tri-cancelar', 'Cancelar']);
+    opcoes(bt);
+    campo.placeholder = p.ph || 'Ou escreva aqui…';
+  }
+  function escolhaTriagem(id, rotulo) {
+    if (id === 'tri-cancelar') return cancelarTriagem(rotulo);
+    if (triagem.fim) {
+      msg(rotulo, 'eu');
+      if (id === 'tri-abrir') return abrirWhatsApp();
+      if (id === 'tri-corrigir') { msg('Sem problema, vamos de novo.'); return iniciarTriagem(); }
+      return;
+    }
+    if (id === 'tri-pular') { msg('Pular', 'eu'); return registrar(''); }
+    if (id.slice(0, 4) === 'tri:') { msg(rotulo, 'eu'); return registrar(id.slice(4)); }
+    cancelarTriagem(rotulo);
+  }
+  function respostaTriagem(v) {
+    if (triagem.fim) return msg('Use os botões abaixo para abrir o WhatsApp, corrigir ou cancelar.');
+    var p = passoAtual();
+    if (p.min && v.length < p.min) return msg(p.k === 'nome' ? 'Pode me dizer seu nome?' : 'Pode detalhar um pouco mais?');
+    if (p.valida) { var erro = p.valida(v); if (erro) return msg(erro); }
+    registrar(v.slice(0, 300));
+  }
+  function registrar(v) {
+    var p = passoAtual();
+    if (!v && !p.pular) return perguntar();
+    if (p.k === 'tipo') {
+      var t = v === 'Outro / não sei' ? 'Outro' : v;
+      if (TIPOS.indexOf(t) < 0) { triagem.resp.tipoLivre = v; t = 'Outro'; }
+      triagem.resp.tipo = t;
+      triagem.passos = triagem.passos.concat(t === 'Outro' && triagem.resp.tipoLivre ? [] : ESPECIFICAS[t], COMUM_FIM);
+    } else triagem.resp[p.k] = v;
+    triagem.i++;
+    if (p.k === 'nome') msg('Prazer, ' + v.split(' ')[0] + '!');
+    if (triagem.i < triagem.passos.length) return perguntar();
+    resumir();
+  }
+  function linhasResumo() {
+    var r = triagem.resp, out = [];
+    triagem.passos.forEach(function (p) {
+      var v = p.k === 'tipo' ? rotuloTipo(r.tipo) + (r.tipoLivre ? ' — ' + r.tipoLivre : '') : r[p.k];
+      if (v) out.push([p.r, v]);
+    });
+    return out;
+  }
+  function resumir() {
+    triagem.fim = true;
+    campo.placeholder = 'Escreva sua dúvida…';
+    var linhas = linhasResumo();
+    msg('Pronto! Confira o resumo que vai para o WhatsApp:');
+    var caixa = el('span', { class: 'chat-resumo' }, linhas.map(function (l) { return el('span', {}, [el('b', { text: l[0] + ': ' }), l[1]]); }));
+    msg(caixa);
+    var p = el('span', {}, ['Ao continuar, este resumo também fica registrado para o nosso atendimento, conforme a ', link('Política de privacidade', '/privacidade/', true), '.']);
+    msg(p);
+    opcoes([['tri-abrir', 'Aceito e abrir o WhatsApp'], ['tri-corrigir', 'Corrigir'], ['tri-cancelar', 'Cancelar']]);
+  }
+  function abrirWhatsApp() {
+    var r = triagem.resp, linhas = linhasResumo();
+    var texto = ['Olá! Vim pelo site da KHN Soluções.'].concat(linhas.filter(function (l) { return l[0] !== 'WhatsApp'; })
+      .map(function (l) { return '*' + l[0] + ':* ' + l[1]; })).join('\n');
+    var url = waLink(texto);
+    ultimoWa = url;
+    /* abre já no clique (evita bloqueio de janela); o registro segue em paralelo */
+    var janela = null;
+    try { janela = window.open(url, '_blank'); if (janela) janela.opener = null; } catch (e) { janela = null; }
+    var dados = { nome: r.nome, empresa: [r.empresa, r.cidade].filter(Boolean).join(' · '), whatsapp: r.whats, email: '', tipo: r.tipo || 'Outro',
+      mensagem: linhas.map(function (l) { return l[0] + ': ' + l[1]; }).join('\n'), contato: 'WhatsApp', lgpd: true, site: '',
+      origem: 'whatsapp ' + location.pathname, requestId: triagem.requestId };
+    triagem = null;
+    msg(janela ? 'Abri o WhatsApp com o resumo. É só tocar em enviar por lá.' : 'Toque no botão abaixo para abrir o WhatsApp com o resumo e enviar.');
+    msg(link('Abrir conversa no WhatsApp', url, true));
+    opcoes([['menu', 'Outras dúvidas']]);
+    if (!cfg.apiUrl) return;
+    try {
+      fetch(cfg.apiUrl, { method: 'POST', keepalive: true, headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(dados) })
+        .then(function (x) { return x.json(); })
+        .then(function (x) { if (x && x.ok) msg('Atendimento registrado com o protocolo ' + x.protocolo + '.'); })
+        .catch(function () { /* o WhatsApp já foi aberto; o registro é complementar */ });
+    } catch (e) { /* idem */ }
+  }
+  function cancelarTriagem(rotulo) {
+    triagem = null;
+    msg(rotulo || 'Cancelar', 'eu');
+    msg('Tudo bem. Se preferir, é só me chamar de novo.');
+    campo.placeholder = 'Escreva sua dúvida…';
+    opcoes(MENU);
   }
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', montar); else montar();
