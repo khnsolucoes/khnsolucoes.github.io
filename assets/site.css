@@ -278,3 +278,12 @@ button.chat-wa{font:inherit;font-size:13px;font-weight:600;cursor:pointer}
 .duvida p{margin:0 0 18px;color:var(--muted);line-height:1.6}
 .duvida summary:focus-visible{outline:2px solid #7cc8ff;outline-offset:4px;border-radius:8px}
 #solucoes,#duvidas{scroll-margin-top:70px}
+
+/* depoimentos */
+.depos{display:grid;gap:16px;max-width:860px}
+.depo{margin:0;background:var(--surface);border:1px solid var(--line);border-left:3px solid #22c7ff;border-radius:var(--radius);padding:28px;display:flex;flex-direction:column;gap:16px}
+.depo blockquote{margin:0}
+.depo blockquote p{margin:0;font-size:17px;line-height:1.65;color:#e6ecf7}
+.depo figcaption{display:flex;flex-direction:column;gap:2px;font-size:14px;color:var(--muted)}
+.depo figcaption strong{color:#fff;font-size:15px}
+.detail .depo{max-width:860px}
