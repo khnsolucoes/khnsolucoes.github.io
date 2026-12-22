@@ -15,6 +15,31 @@
     document.querySelectorAll('.rv').forEach(function (el) { io.observe(el); });
   }
 
+  // Orçamento: mostra o chat ou o formulário, um de cada vez (sem JavaScript, os dois aparecem)
+  var areaChat = document.getElementById('area-chat');
+  var areaForm = document.getElementById('formulario');
+  if (areaChat && areaForm) {
+    var volta = areaForm.querySelector('.chat-volta');
+    if (volta) volta.hidden = false;
+    var mostrar = function (qual, rolar) {
+      var ehForm = qual === 'form';
+      areaChat.hidden = ehForm;
+      areaForm.hidden = !ehForm;
+      if (!rolar) return;
+      var alvo = ehForm ? areaForm : areaChat;
+      alvo.scrollIntoView({ behavior: reduz ? 'auto' : 'smooth', block: 'start' });
+      if (ehForm) { var t = document.getElementById('formulario-titulo'); if (t) t.focus({ preventScroll: true }); }
+    };
+    window.KHN_mostrarChat = function () { if (areaChat.hidden) mostrar('chat', false); };
+    mostrar(location.hash === '#formulario' ? 'form' : 'chat', false);
+    document.addEventListener('click', function (e) {
+      var a = e.target.closest && e.target.closest('a[href="#formulario"], a[href="#area-chat"]');
+      if (!a) return;
+      e.preventDefault();
+      mostrar(a.getAttribute('href') === '#formulario' ? 'form' : 'chat', true);
+    });
+  }
+
   // Formulário de orçamento
   var form = document.getElementById('orcamento-form');
   if (!form) return;
