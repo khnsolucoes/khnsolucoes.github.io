@@ -96,6 +96,7 @@
     });
   }
   function abrirParaWhatsApp() {
+    if (embutido && window.KHN_mostrarChat) window.KHN_mostrarChat();
     if (embutido) embutido.scrollIntoView({ behavior: reduz ? 'auto' : 'smooth', block: 'center' });
     else if (!aberto) { iniciado = true; alternar(); }
     if (triagem) return;
