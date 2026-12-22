@@ -260,3 +260,21 @@ button.chat-wa{font:inherit;font-size:13px;font-weight:600;cursor:pointer}
 .chat-alt{text-align:center;margin:18px 0 0;color:var(--muted)}
 #formulario{scroll-margin-top:90px}
 @media (max-width:600px){.chat-embutido .chat-painel{height:min(600px,72vh)}}
+
+/* v1.6: demonstrações nos cartões, passos compactos, quem faz e dúvidas */
+.card-acoes{margin-top:auto;display:flex;flex-wrap:wrap;align-items:center;gap:12px 18px}
+.card-acoes .more{margin-top:0}
+.card .demo-link{position:relative;z-index:1}
+.steps.compacto li{padding:18px 20px;gap:8px}
+@media (max-width:600px){.steps.compacto{grid-template-columns:1fr;gap:10px}.steps.compacto li{flex-direction:row;flex-wrap:wrap;align-items:center;column-gap:14px;padding:14px 16px}.steps.compacto span.d{flex-basis:100%;font-size:14px}}
+.quem{background:linear-gradient(160deg,#10224a,var(--surface) 70%);border:1px solid rgba(34,199,255,.25);border-radius:var(--radius);padding:32px;display:flex;flex-direction:column;gap:12px;max-width:820px}
+.quem .lead{margin:0}.quem strong{color:#fff}
+.duvidas{display:flex;flex-direction:column;gap:10px;max-width:860px}
+.duvida{background:var(--surface);border:1px solid var(--line);border-radius:18px;padding:0 20px}
+.duvida summary{cursor:pointer;list-style:none;padding:18px 28px 18px 0;font-weight:600;position:relative}
+.duvida summary::-webkit-details-marker{display:none}
+.duvida summary::after{content:"+";position:absolute;right:0;top:50%;transform:translateY(-50%);font-size:22px;color:#7cc8ff;transition:transform .2s}
+.duvida[open] summary::after{transform:translateY(-50%) rotate(45deg)}
+.duvida p{margin:0 0 18px;color:var(--muted);line-height:1.6}
+.duvida summary:focus-visible{outline:2px solid #7cc8ff;outline-offset:4px;border-radius:8px}
+#solucoes,#duvidas{scroll-margin-top:70px}
