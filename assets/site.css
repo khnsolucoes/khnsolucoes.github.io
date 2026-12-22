@@ -254,3 +254,8 @@ legend{font-size:14px;color:var(--soft);margin-bottom:10px;padding:0}
 button.chat-wa{font:inherit;font-size:13px;font-weight:600;cursor:pointer}
 .chat-resumo{display:flex;flex-direction:column;gap:3px;white-space:normal}
 .chat-resumo b{font-weight:600;color:var(--muted)}
+.chat-embutido{max-width:760px;margin:0 auto;font-family:var(--body)}
+.chat-embutido .chat-painel{width:100%;height:min(640px,76vh);border-radius:24px}
+.chat-alt{text-align:center;margin:18px 0 0;color:var(--muted)}
+#formulario{scroll-margin-top:90px}
+@media (max-width:600px){.chat-embutido .chat-painel{height:min(600px,72vh)}}
