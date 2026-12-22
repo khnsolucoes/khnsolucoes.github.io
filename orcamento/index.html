@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Solicitar orçamento · KHN Soluções</title>
+<meta name="description" content="Peça um orçamento à KHN Soluções para um sistema sob medida para o seu negócio.">
+<link rel="canonical" href="https://khnsolucoes.github.io/orcamento/">
+<meta name="theme-color" content="#04070e">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="KHN Soluções">
+<meta property="og:title" content="Solicitar orçamento · KHN Soluções">
+<meta property="og:description" content="Peça um orçamento à KHN Soluções para um sistema sob medida para o seu negócio.">
+<meta property="og:url" content="https://khnsolucoes.github.io/orcamento/">
+<meta property="og:image" content="https://khnsolucoes.github.io/assets/og.jpg">
+<meta property="og:locale" content="pt_BR">
+<link rel="icon" href="/assets/icon-64.png" sizes="64x64">
+<link rel="apple-touch-icon" href="/assets/icon-192.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Sora:wght@500;600;700&amp;family=Inter:wght@400;500;600&amp;display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/assets/site.css?v=1.0.0">
+<script src="/assets/config.js?v=1.0.0"></script>
+</head>
+<body>
+<a class="skip" href="#conteudo">Pular para o conteúdo</a>
+<header class="top">
+<div class="wrap">
+<a class="brand" href="/home/" aria-label="KHN Soluções, início"><img src="/assets/khn-mark.webp" alt="KHN" width="109" height="30"></a>
+<nav class="nav" aria-label="Principal"><a href="/home/">Início</a><a href="/solucoes/">Soluções</a><a href="/projetos/">Projetos</a><a href="/como-trabalhamos/">Como trabalhamos</a></nav>
+<a class="btn sm" href="/orcamento/" aria-current="page">Solicitar orçamento</a>
+</div>
+</header>
+<main id="conteudo">
+<div class="deco" aria-hidden="true" style="top:-120px;left:-160px;width:520px;height:260px"></div><div class="deco" aria-hidden="true" style="top:640px;right:-200px;width:620px;height:180px"></div>
+<section class="page-hero" style="padding-bottom:8px"><div class="wrap section-head"><p class="eyebrow in">Orçamento</p><h1 class="h1 in d1">Conte o que você precisa.</h1><p class="lead in d2">Respondemos com uma proposta e, se fizer sentido, um protótipo para você ver antes de decidir.</p></div></section>
+<section class="section" style="padding-top:24px"><div class="wrap"><div class="box">
+<div class="contact">
+<h2 style="font-size:22px">Prefere conversar?</h2>
+<a class="btn ghost" href="https://wa.me/5554996164144?text=Ol%C3%A1%21%20Vim%20pelo%20site%20da%20KHN%20Solu%C3%A7%C3%B5es%20e%20gostaria%20de%20um%20or%C3%A7amento." rel="noopener">Chamar no WhatsApp (54) 99616-4144</a>
+<p style="margin:0;color:var(--muted)">ou escreva para <a href="mailto:khnsolucoes@gmail.com">khnsolucoes@gmail.com</a></p>
+</div>
+<div class="form-col">
+<form id="orcamento-form" novalidate>
+<div class="fields">
+<label>Seu nome *<input class="field" name="nome" autocomplete="name" maxlength="120" required></label>
+<label>Empresa<input class="field" name="empresa" autocomplete="organization" maxlength="120"></label>
+<label>WhatsApp<input class="field" name="whatsapp" inputmode="tel" autocomplete="tel" maxlength="30" placeholder="(54) 9 0000-0000"></label>
+<label>E-mail<input class="field" name="email" type="email" autocomplete="email" maxlength="160"></label>
+</div>
+<fieldset><legend>O que você procura?</legend><div class="chips"><button type="button" class="chip" data-tipo="Agenda" aria-pressed="false">Agenda</button><button type="button" class="chip" data-tipo="Encomendas" aria-pressed="false">Encomendas</button><button type="button" class="chip" data-tipo="Contábil" aria-pressed="false">Contábil</button><button type="button" class="chip" data-tipo="Acervo" aria-pressed="false">Acervo</button><button type="button" class="chip" data-tipo="Associados" aria-pressed="false">Associados</button><button type="button" class="chip" data-tipo="Outro" aria-pressed="false">Outro</button></div></fieldset>
+<label>Conte um pouco sobre o seu negócio<textarea class="field" name="mensagem" rows="4" maxlength="3000"></textarea></label>
+<fieldset><legend>Como prefere o contato?</legend><div class="chips">
+<label class="check" style="align-items:center"><input type="radio" name="contato" value="WhatsApp" checked>WhatsApp</label>
+<label class="check" style="align-items:center"><input type="radio" name="contato" value="E-mail">E-mail</label>
+</div></fieldset>
+<div class="hp" aria-hidden="true"><label>Não preencha<input name="site" tabindex="-1" autocomplete="off"></label></div>
+<label class="check"><input type="checkbox" name="lgpd"><span>Concordo com o uso dos meus dados para receber o orçamento, conforme a <a href="/privacidade/">Política de privacidade</a>.</span></label>
+<p id="form-erro" class="msg-err" role="alert" tabindex="-1" hidden></p>
+<button class="btn" type="submit" style="align-self:flex-start">Enviar pedido de orçamento</button>
+</form>
+<div id="form-ok" class="ok" role="status" tabindex="-1" hidden>
+<strong>Pedido recebido.</strong>
+<span style="color:var(--soft)">Obrigado! Entraremos em contato pelo canal que você escolheu.</span>
+<span style="color:var(--muted);font-size:14px">Protocolo: <span id="protocolo"></span></span>
+<button id="form-novo" class="btn ghost sm" type="button" style="align-self:flex-start;margin-top:6px">Enviar outro pedido</button>
+</div>
+</div>
+</div></div></section>
+</main>
+<footer class="foot">
+<div class="wrap">
+<img src="/assets/khn-logo.webp" alt="KHN Soluções" width="174" height="56" loading="lazy">
+<nav aria-label="Rodapé"><a href="/solucoes/">Soluções</a><a href="/projetos/">Projetos</a><a href="/orcamento/">Orçamento</a><a href="https://wa.me/5554996164144?text=Ol%C3%A1%21%20Vim%20pelo%20site%20da%20KHN%20Solu%C3%A7%C3%B5es%20e%20gostaria%20de%20um%20or%C3%A7amento." rel="noopener">WhatsApp (54) 99616-4144</a><a href="mailto:khnsolucoes@gmail.com">khnsolucoes@gmail.com</a><a href="/privacidade/">Privacidade</a><span>© 2026 KHN Soluções</span></nav>
+</div>
+</footer>
+<nav class="tabbar" aria-label="Atalhos">
+<a href="/home/">Início</a>
+<a href="/solucoes/">Soluções</a>
+<a href="/projetos/">Projetos</a>
+<a class="cta-tab" href="/orcamento/" aria-current="page">Orçamento</a>
+</nav>
+<script src="/assets/site.js?v=1.0.0" defer></script>
+</body>
+</html>

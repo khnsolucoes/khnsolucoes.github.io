@@ -1,0 +1,3 @@
+User-agent: *
+Allow: /
+Sitemap: https://khnsolucoes.github.io/sitemap.xml
