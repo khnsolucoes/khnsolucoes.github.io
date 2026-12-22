@@ -284,6 +284,8 @@ button.chat-wa{font:inherit;font-size:13px;font-weight:600;cursor:pointer}
 .depo{margin:0;background:var(--surface);border:1px solid var(--line);border-left:3px solid #22c7ff;border-radius:var(--radius);padding:28px;display:flex;flex-direction:column;gap:16px}
 .depo blockquote{margin:0}
 .depo blockquote p{margin:0;font-size:17px;line-height:1.65;color:#e6ecf7}
-.depo figcaption{display:flex;flex-direction:column;gap:2px;font-size:14px;color:var(--muted)}
+.depo figcaption{display:flex;align-items:center;gap:14px;font-size:14px;color:var(--muted)}
+.depo figcaption img{width:56px;height:56px;border-radius:50%;flex:none}
+.depo .quem-depo{display:flex;flex-direction:column;gap:2px}
 .depo figcaption strong{color:#fff;font-size:15px}
 .detail .depo{max-width:860px}
