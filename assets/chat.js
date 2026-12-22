@@ -127,7 +127,7 @@
     return reduz ? 150 : Math.min(2200, 550 + n * 14);
   }
   function msg(txt, de) {
-    if (de === 'eu') return bolha(txt, 'eu');
+    if (de === 'eu') { fila = fila.then(function () { bolha(txt, 'eu'); }); return fila; }
     fila = fila.then(function () {
       return new Promise(function (ok) {
         var d = indicador();
@@ -136,9 +136,12 @@
     });
     return fila;
   }
+  var geracao = 0; // só as opções pedidas por último aparecem
   function opcoes(lst) {
+    var g = ++geracao;
     ops.innerHTML = '';
     fila = fila.then(function () {
+      if (g !== geracao) return;
       ops.innerHTML = '';
       (lst || []).forEach(function (o) {
         ops.appendChild(el('button', { type: 'button', class: 'chat-op', text: o[1], onclick: function () { escolher(o[0], o[1]); } }));
