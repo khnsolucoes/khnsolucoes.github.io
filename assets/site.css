@@ -251,3 +251,6 @@ legend{font-size:14px;color:var(--soft);margin-bottom:10px;padding:0}
 .chat-msg.bot{animation:chatEntra .25s ease-out}
 @keyframes chatEntra{from{opacity:0;transform:translateY(6px)}}
 @media (prefers-reduced-motion:reduce){.chat-digitando span,.chat-msg.bot{animation:none}}
+button.chat-wa{font:inherit;font-size:13px;font-weight:600;cursor:pointer}
+.chat-resumo{display:flex;flex-direction:column;gap:3px;white-space:normal}
+.chat-resumo b{font-weight:600;color:var(--muted)}
