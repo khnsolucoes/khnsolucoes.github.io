@@ -270,6 +270,7 @@ window.KHN = (function () {
     }
     return {
       existe: function () { return !!atual; },
+      valida: function () { return atual && atual.ate - Date.now() > 60000 ? atual.token : ''; },
       token: function () {
         if (!atual) return Promise.resolve('');
         if (atual.renova && atual.ate - Date.now() < 60000) return atualizarFirebase().then(function () { return atual.token; });
@@ -863,10 +864,12 @@ window.KHN = (function () {
   function partir() {
     var app = document.getElementById('app');
     app.className = '';
+    // Quem já entrou não espera uma consulta para começar a outra. Se a adiantada falhar, segue o caminho normal, que sabe renovar o login.
+    var passe = sessao.valida(), adiantada = passe ? enviar({ acao: 'sessao.obter', dados: {}, token: passe }).then(resultado).catch(function () { return null; }) : Promise.resolve(null);
     enviar({ acao: 'publico.info' }).then(resultado).then(function (i) {
       info = i;
       return sessao.existe() ? null : sessao.entrar();
-    }).then(function () { return api('sessao.obter'); }).then(function (u) {
+    }).then(function () { return adiantada; }).then(function (u) { return u || api('sessao.obter'); }).then(function (u) {
       usuario = u; montarEstrutura(); navegar();
     }).catch(function (e) {
       if (!e.codigo) console.error(e);
@@ -1197,13 +1200,14 @@ window.KHN = (function () {
   K.sobre = function (area) {
     var adm = K.usuario().perfil === 'ADMIN', inicio = Date.now(), ms = 0, sup = window.MARCA.suporte || {};
     area.append(K.topo('Sobre'));
+    var uso = adm ? K.api('sistema.uso') : null; if (uso) uso.catch(function () { /* a falha aparece no lugar dela */ });
     K.carregar(area, function () { return K.api('sistema.sobre').then(function (r) { ms = Date.now() - inicio; return r; }); }, function (s) {
-      var uso = el('div', { class: 'pilha-larga' }); uso.dataset.visita = area.dataset.visita;
-      if (adm) K.carregar(uso, function () { return K.api('sistema.uso'); }, function (u) { return el('div', { class: 'pilha-larga' }, secao('Capacidade', capacidade(u)), secao('Funcionamento', situacao(u, ms))); });
+      var lugar = el('div', { class: 'pilha-larga' }); lugar.dataset.visita = area.dataset.visita;
+      if (adm) K.carregar(lugar, function () { var p = uso || K.api('sistema.uso'); uso = null; return p; }, function (u) { return el('div', { class: 'pilha-larga' }, secao('Capacidade', capacidade(u)), secao('Funcionamento', situacao(u, ms))); });
       return el('div', { class: 'pilha-larga sobre' },
         el('div', { class: 'quadro painel' }, ficha([['Sistema', s.sistema], ['Versão', s.base + (s.atualizadoEm ? ', instalada em ' + quando(s.atualizadoEm) : '')], ['Ramo', s.ramo], ['Desenvolvido por', sup.nome || 'KHN Soluções'],
           ['Suporte', sup.whatsapp || sup.email ? [sup.whatsapp ? K.formato.telefone(sup.whatsapp) : null, sup.whatsapp && sup.email ? ', ' : null, sup.email || null] : null]])),
-        adm ? uso : null,
+        adm ? lugar : null,
         secao('Recursos ligados', el('div', { class: 'quadro painel' }, el('ul', { class: 'recursos' }, s.recursos.map(function (r) { return el('li', {}, el('strong', {}, K.termo(r.titulo)), el('p', { class: 'ajuda' }, r.descricao)); })), adm ? el('p', {}, el('a', { href: '#/recursos' }, s.recursos.length + ' de ' + s.instalados + ' recursos ligados. Ver todos')) : null)),
         secao('Especificações', el('div', { class: 'quadro painel' }, ficha([
           ['Onde ficam os dados', s.planilha ? 'Em uma planilha do Google, na conta da empresa. Os anexos ficam no Google Drive da mesma conta.' : 'No banco de dados contratado pela empresa.'],
