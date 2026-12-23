@@ -197,6 +197,8 @@ form.duas > :not(.meia) { grid-column: 1 / -1; }
 .abas { display: flex; flex-wrap: wrap; gap: .375rem; margin-bottom: 1.25rem; }
 .abas button { min-height: 2.75rem; padding: .375rem 1rem; border: 1px solid var(--linha); border-radius: 2rem; background: var(--folha); color: var(--texto); font: inherit; cursor: pointer; }
 .abas button[aria-pressed="true"] { background: var(--selecao); border-color: var(--acento); font-weight: 650; }
+.novidade { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem .75rem; margin-bottom: 1rem; }
+.conferindo { position: fixed; z-index: 50; right: 1.25rem; bottom: 1.25rem; padding: .375rem .75rem; border-radius: 1rem; background: var(--relevo); color: var(--texto); font-size: .875rem; box-shadow: var(--sombra); pointer-events: none; }
 .recado.neutro { background: var(--relevo); color: var(--texto); margin-bottom: 1rem; }
 .lado, .etiquetas { display: inline-flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: .25rem .75rem; }
 tbody .etiquetas { justify-content: flex-start; }
@@ -242,6 +244,7 @@ dialog::backdrop { background: rgb(12 17 25 / .5); }
   .barra span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .barra [aria-current] { color: var(--acento); font-weight: 650; }
   .avisos { bottom: calc(var(--barra) + 1rem + env(safe-area-inset-bottom)); }
+  .conferindo { inset: calc(.75rem + env(safe-area-inset-top)) .75rem auto auto; }
   .entrada { font-size: 1rem; }
   dialog:not(.entrar), dialog.larga { margin: auto 0 0; width: 100vw; max-width: 100vw; max-height: 92dvh; border-radius: 1rem 1rem 0 0; }
   .janela-corpo { padding-bottom: calc(1.5rem + env(safe-area-inset-bottom)); }

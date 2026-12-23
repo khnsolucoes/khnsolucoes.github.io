@@ -20,6 +20,12 @@ window.MARCA = {
   "privacidade": {
     "responsavel": "Empresa Modelo",
     "contato": ""
+  },
+  "suporte": {
+    "nome": "KHN Soluções",
+    "whatsapp": "5554996164144",
+    "email": "khnsolucoes@gmail.com",
+    "conta": "khnsolucoes@gmail.com"
   }
 };
 ;
@@ -168,9 +174,73 @@ window.KHN = (function () {
     throw falha(e.codigo || 'INTERNO', e.mensagem || 'Não foi possível concluir a operação.');
   }
 
+  /* ---------- Memória de leituras ---------- */
+  /**
+   * Tela já vista abre na hora com a última leitura e confere com o servidor em seguida. carregar() mostra que está conferindo e troca o que mudou.
+   * - Fica só na memória da página: recarregar, sair ou trocar de pessoa apaga tudo.
+   * - O servidor diz as tabelas que cada rota leu ou gravou; uma gravação apaga as leituras que ela pode ter mudado.
+   * - Leitura que começou antes de uma gravação terminar não é guardada.
+   */
+  var LEMBRAR_MS = 30 * 60000, FRESCO_MS = 10000, LEMBRAR_TAMANHO = 8e6;
+  var lidas = {}, escritas = 0, leitura = null, adiantadas = {}, repor = [], reposicao = null;
+  function chaveDe(acao, dados) { return acao + ' ' + JSON.stringify(dados || {}); }
+  function lembrada(k) { var m = lidas[k]; return m && Date.now() - m.quando < LEMBRAR_MS && m.dia === hoje() ? m : null; }
+  function lembrar(k, r, antes, inicio) {
+    if (!r || !r.ok || !r.lidas || !r.lidas.length || antes !== escritas) return;
+    lidas[k] = { texto: JSON.stringify(r.dados), tabelas: r.lidas, quando: inicio, dia: hoje() };
+    var ks = Object.keys(lidas).sort(function (a, b) { return lidas[b].quando - lidas[a].quando; }), soma = 0;
+    ks.forEach(function (x) { soma += lidas[x].texto.length; if (soma > LEMBRAR_TAMANHO) delete lidas[x]; });
+  }
+  /** Sem lista de tabelas, não se sabe o que mudou: apaga tudo. */
+  function esquecer(tabelas) {
+    Object.keys(lidas).forEach(function (k) {
+      if (tabelas && !lidas[k].tabelas.some(function (t) { return tabelas.indexOf(t) >= 0; })) return;
+      repor = [{ k: k, quando: lidas[k].quando }].concat(repor.filter(function (x) { return x.k !== k; })); delete lidas[k];
+    });
+    clearTimeout(reposicao); if (repor.length) reposicao = setTimeout(reler, 3000);
+  }
+  /** Depois de gravar, busca de novo as últimas telas vistas, para voltar a elas sem espera. Se falhar, a tela busca ao abrir. */
+  function reler() {
+    var l = repor.sort(function (a, b) { return b.quando - a.quando; }).slice(0, 3); repor = [];
+    if (!document.hidden) l.forEach(function (x) { if (!lidas[x.k]) { var i = x.k.indexOf(' '); emSilencio(x.k.slice(0, i), JSON.parse(x.k.slice(i + 1))).catch(function () { /* busca ao abrir */ }); } });
+  }
+  /** Leitura que ninguém está esperando: não abre o login nem mostra erro. */
+  function emSilencio(acao, dados) {
+    var t = sessao.valida(), antes = escritas, inicio = Date.now();
+    if (!t) return Promise.reject(falha('LOGIN', ''));
+    return enviar({ acao: acao, dados: dados, token: t }).then(function (r) { lembrar(chaveDe(acao, dados), r, antes, inicio); return resultado(r); });
+  }
+  function lerLembrando(c, acao, dados) {
+    var k = chaveDe(acao, dados), m = lembrada(k), a = adiantadas[k];
+    if (a) { delete adiantadas[k]; return a.catch(function () { return chamar(acao, dados, null, k); }); }
+    if (!m) return chamar(acao, dados, null, k);
+    if (Date.now() - m.quando > FRESCO_MS) { c.conferir.push({ acao: acao, dados: dados, k: k, texto: m.texto }); c.desde = Math.min(c.desde, m.quando); }
+    return Promise.resolve(JSON.parse(m.texto));
+  }
+  /** → Promise(true) se alguma leitura mostrada na tela não é mais a do servidor. */
+  function conferir(c) {
+    function uma(x, vezes) {
+      return chamar(x.acao, x.dados, null, x.k).then(function () {
+        var m = lidas[x.k];
+        if (m) return m.texto !== x.texto;
+        return vezes > 1 ? uma(x, vezes - 1) : true; // houve gravação no meio: o que veio pode ser de antes dela
+      });
+    }
+    return Promise.all(c.conferir.map(function (x) { return uma(x, 3); })).then(function (l) { return l.indexOf(true) >= 0; });
+  }
+
+  function api(acao, dados, idPedido) { return leitura && !idPedido ? lerLembrando(leitura, acao, dados) : chamar(acao, dados, idPedido); }
+
   /** Sessão vencida abre o login por cima da tela e depois repete a chamada: nada do que foi digitado se perde. */
-  function api(acao, dados, idPedido) {
-    function tentar() { return sessao.token().then(function (t) { return enviar({ acao: acao, dados: dados || {}, token: t, idPedido: idPedido }); }).then(resultado); }
+  function chamar(acao, dados, idPedido, guardarComo) {
+    function tentar() {
+      var antes, inicio;
+      return sessao.token().then(function (t) { antes = escritas; inicio = Date.now(); return enviar({ acao: acao, dados: dados || {}, token: t, idPedido: idPedido }); }).then(function (r) {
+        if (guardarComo) lembrar(guardarComo, r, antes, inicio);
+        if (idPedido) { escritas++; if (r && r.ok) esquecer(r.gravadas); else if (!r || !r.erro || r.erro.codigo === 'INTERNO') esquecer(); }
+        return resultado(r);
+      }, function (e) { if (idPedido) { escritas++; esquecer(); } throw e; }); // sem resposta, a gravação pode ter acontecido
+    }
     return tentar().catch(function (e) {
       if (e.codigo !== 'LOGIN') throw e;
       return sessao.renovar(e.message).then(tentar);
@@ -504,16 +574,47 @@ window.KHN = (function () {
     return el('div', { class: 'topo' }, el('div', {}, el('h1', {}, titulo), texto ? el('p', {}, texto) : null), acao || null);
   }
 
-  /** Busca e desenha, com espera e erro recuperável. Resposta que chega depois da troca de tela é ignorada. */
-  function carregar(area, buscar, desenhar) {
-    var minha = area.dataset.visita;
+  /**
+   * Busca e desenha, com espera e erro recuperável. Resposta que chega depois da troca de tela é ignorada.
+   * Se a leitura já foi feita há pouco, mostra na hora e confere com o servidor. op.memoria: false espera sempre o servidor:
+   * é o caso de formulário que ocupa a tela, contagem, preenchimento, caixa e escolha de horário.
+   */
+  function carregar(area, buscar, desenhar, op) {
+    var minha = area.dataset.visita, vez = 0, mexeu = false, lembra = !(op && op.memoria === false);
     var lugar = el('div', {}, el('div', { class: 'quadro', role: 'status', 'aria-label': 'Carregando' }, el('div', { class: 'espera' }), el('div', { class: 'espera' }), el('div', { class: 'espera' })));
     area.append(lugar);
+    ['input', 'change'].forEach(function (n) { lugar.addEventListener(n, function () { mexeu = true; }); });
+    function vale(n) { return n === vez && area.dataset.visita === minha; }
+    function erro(e) {
+      if (!e.codigo) console.error(e);
+      lugar.replaceChildren(el('div', { class: 'quadro estado' }, el('h2', {}, 'Não foi possível carregar'), el('p', {}, e.codigo ? e.message : 'Ocorreu um erro ao montar esta tela.'), botao('Tentar novamente', ir)));
+    }
     function ir() {
-      return Promise.resolve().then(buscar).then(function (r) { if (area.dataset.visita === minha) lugar.replaceChildren(desenhar(r)); }).catch(function (e) {
-        if (!e.codigo) console.error(e);
-        if (area.dataset.visita === minha) lugar.replaceChildren(el('div', { class: 'quadro estado' }, el('h2', {}, 'Não foi possível carregar'), el('p', {}, e.codigo ? e.message : 'Ocorreu um erro ao montar esta tela.'), botao('Tentar novamente', ir)));
-      });
+      var n = ++vez, c = lembra ? { conferir: [], desde: Infinity } : null;
+      return Promise.resolve().then(function () { leitura = c; try { return buscar(); } finally { leitura = null; } }).then(function (r) {
+        if (!vale(n)) return;
+        lugar.replaceChildren(desenhar(r)); mexeu = false;
+        if (c && c.conferir.length) confirmarLeitura(c, n);
+      }).catch(function (e) { if (vale(n)) erro(e); });
+    }
+    function faixa(texto, acao) { lugar.prepend(el('div', { class: 'recado alerta novidade', role: 'status' }, el('span', {}, texto), botao(acao, ir, 'liso'))); }
+    /** Troca sozinha só o que a pessoa ainda não tocou; depois disso avisa e deixa a escolha com ela. */
+    function confirmarLeitura(c, n) {
+      var selo = el('div', { class: 'conferindo', role: 'status' }, 'Conferindo…'), dono = lugar.closest('dialog');
+      function aqui() { selo.remove(); return vale(n) && lugar.isConnected; }
+      (dono || document.body).append(selo);
+      conferir(c).then(function (mudou) {
+        if (!aqui() || !mudou) return;
+        var foco = document.activeElement, dentro = lugar.contains(foco), id = dentro && foco.dataset.id;
+        var outra = Array.prototype.filter.call(document.querySelectorAll('dialog[open]'), function (d) { return d !== dono && !(dono && d.contains(dono)); }).pop();
+        if (outra && !outra.querySelector('.novidade')) outra.querySelector('.janela-corpo').prepend(el('p', { class: 'recado alerta novidade', role: 'status' }, 'Os dados da tela mudaram no servidor. Se for alterar um registro, feche e abra de novo antes de salvar.'));
+        if (outra || mexeu || dentro && /^(INPUT|TEXTAREA|SELECT)$/.test(foco.tagName)) return faixa('Há dados mais novos no servidor.', 'Atualizar');
+        return ir().then(function () { var x = id && lugar.querySelector('[data-id="' + CSS.escape(id) + '"]'); if (x) x.focus({ preventScroll: true }); });
+      }, function (e) {
+        if (!aqui()) return;
+        if (['REDE', 'INTERNO', 'INDISPONIVEL'].indexOf(e.codigo) >= 0) return faixa('Não deu para conferir com o servidor. Estes dados são das ' + new Date(c.desde).toLocaleTimeString('pt-BR', { timeZone: MARCA.fuso, hour: '2-digit', minute: '2-digit' }) + '.', 'Tentar de novo');
+        esquecer(); erro(e); // perdeu a permissão, ou o registro não existe mais
+      }).catch(erro);
     }
     ir();
     return ir;
@@ -678,6 +779,7 @@ window.KHN = (function () {
     var ts = permitidas(), t = ts.find(function (x) { return x.rota === rotaAtual(); });
     if (!t) { mudarEndereco('#/' + ts[0].rota, true); t = ts[0]; }
     document.querySelectorAll('dialog[open]:not(.entrar)').forEach(function (d) { d.close(); });
+    document.querySelectorAll('.conferindo').forEach(function (s) { s.remove(); });
     var area = document.getElementById('conteudo');
     area.dataset.visita = String(++visita); area.replaceChildren();
     document.title = termo(t.titulo) + ' | ' + MARCA.nome;
@@ -714,7 +816,7 @@ window.KHN = (function () {
       ordenar: function (a, b) { return a.id < b.id ? -1 : 1; },
       lista: { nome: ['usuário', 'usuários'], buscar: true, aoAbrir: abrir, vazio: { titulo: 'Nenhum usuário', texto: '' }, colunas: [
         { rotulo: 'Nome', valor: function (u) { return u.nome; } }, { rotulo: 'E-mail', valor: function (u) { return u.email; } },
-        { rotulo: 'Perfil', valor: function (u) { return u.proprietario ? 'Administrador (conta principal)' : nomePerfil(u.perfil); } },
+        { rotulo: 'Perfil', valor: function (u) { return u.proprietario ? 'Administrador (conta principal)' : u.suporte ? 'Administrador (suporte do sistema)' : nomePerfil(u.perfil); } },
         { rotulo: 'Acesso', valor: function (u) { return el('span', { class: 'etiqueta ' + (u.ativo ? 'certo' : 'erro') }, u.ativo ? 'Liberado' : 'Bloqueado'); } }] }
     });
   }
@@ -731,7 +833,7 @@ window.KHN = (function () {
           ajuda: c.ajuda || (c.min !== null && c.max !== null ? 'De ' + c.min + ' a ' + c.max + '.' : ''), opcoes: c.opcoes && c.opcoes.map(function (x) { return { valor: x, rotulo: x }; }) });
       });
       return el('div', { class: 'quadro painel' }, formulario(campos, { valores: valores, acao: 'Salvar configurações', enviar: function (d) { return gravar(d).then(function () { aviso('Configurações salvas.'); }); } }));
-    });
+    }, { memoria: false });
   }
 
   var ACOES = { INCLUIR: 'Incluiu', ALTERAR: 'Alterou', EXCLUIR: 'Excluiu', RESTAURAR: 'Restaurou', BACKUP: 'Fez backup', RESTAURAR_BACKUP: 'Restaurou backup', INSTALAR: 'Instalou', ROTINA: 'Rotina automática', VINCULAR_LOGIN: 'Primeiro acesso' };
@@ -814,9 +916,9 @@ window.KHN = (function () {
       }, 'principal');
       return el('div', { class: 'pilha' },
         o.ramos.length ? el('div', { class: 'quadro painel ramo-atual' }, el('div', {}, el('strong', {}, ramo ? ramo.nome : 'Nenhum ramo escolhido'), el('p', { class: 'ajuda' }, ramo ? ramo.descricao : 'O ramo liga o conjunto certo de recursos e ajusta as palavras da tela.')), o.podeAlterar ? botao(ramo ? 'Trocar o ramo' : 'Escolher o ramo', function () { escolherRamo(o); }) : null) : null,
-        o.podeAlterar ? null : el('p', { class: 'recado alerta' }, 'Para ligar ou desligar um recurso, fale com o suporte.'),
+        o.podeAlterar ? null : el('p', { class: 'recado alerta' }, 'Quem liga e desliga recursos é o suporte. ', MARCA.suporte.whatsapp ? el('a', { class: 'link', href: whatsapp(MARCA.suporte.whatsapp, 'Olá! Quero falar sobre os recursos do sistema ' + MARCA.nome + '.'), target: '_blank', rel: 'noopener' }, 'Falar com o suporte') : null),
         el('div', { class: 'quadro painel' }, el('ul', { class: 'recursos' }, itens), o.podeAlterar ? el('div', { class: 'acoes' }, b) : null));
-    });
+    }, { memoria: false });
   }
 
   function telaConta(area) {
@@ -858,14 +960,17 @@ window.KHN = (function () {
     var p = rotaPublica(); if (p) abrirPublica(p); else paginas[paginaAtual()]();
   }
   /** Na demonstração não há o que recarregar: abre o painel de novo com o que mudou. */
-  function reabrir() { enviar({ acao: 'publico.info' }).then(resultado).then(function (i) { info = i; return api('sessao.obter'); }).then(function (u) { usuario = u; montarEstrutura(); navegar(); }); }
+  function reabrir() { esquecer(); enviar({ acao: 'publico.info' }).then(resultado).then(function (i) { info = i; return api('sessao.obter'); }).then(function (u) { usuario = u; montarEstrutura(); navegar(); }); }
   function irPainel() { if (paginas.painel && CFG.enviar) abrirPagina('painel'); else location.replace('painel/'); }
 
   function partir() {
     var app = document.getElementById('app');
     app.className = '';
     // Quem já entrou não espera uma consulta para começar a outra. Se a adiantada falhar, segue o caminho normal, que sabe renovar o login.
+    // A tela que vai abrir também pode adiantar a leitura dela.
+    var tela = telas.find(function (t) { return t.rota === rotaAtual(); }) || telas[0];
     var passe = sessao.valida(), adiantada = passe ? enviar({ acao: 'sessao.obter', dados: {}, token: passe }).then(resultado).catch(function () { return null; }) : Promise.resolve(null);
+    if (passe && tela && tela.adiantar) { var a = adiantadas[chaveDe(tela.adiantar, {})] = emSilencio(tela.adiantar, {}); a.catch(function () { /* a tela busca ao abrir */ }); }
     enviar({ acao: 'publico.info' }).then(resultado).then(function (i) {
       info = i;
       return sessao.existe() ? null : sessao.entrar();
@@ -1033,7 +1138,7 @@ window.KHN = (function () {
    */
   K.fila = function (nome) {
     if (filas[nome]) return filas[nome];
-    var CHAVE = 'khn.fila.' + MARCA.id + '.' + nome, memoria = null, cabe = true, enviando = null, saindo = '', espera = null, ouvintes = [], retornos = {};
+    var CHAVE = 'khn.fila.' + MARCA.id + '.' + nome, memoria = null, cabe = true, enviando = null, parada = false, saindo = '', espera = null, ouvintes = [], retornos = {};
     function ler() { if (memoria) return memoria; try { memoria = JSON.parse(localStorage.getItem(CHAVE)) || []; } catch (e) { memoria = []; } return memoria; }
     function guardar(l) {
       memoria = l;
@@ -1052,7 +1157,7 @@ window.KHN = (function () {
         if (op.aoEnviar) retornos[id] = op.aoEnviar;
         guardar(l); agendar(op.junta ? 900 : 0);
       },
-      pendentes: function () { var m = minhas(); return { faltam: m.filter(function (x) { return !x.erro; }).length, erros: m.filter(function (x) { return x.erro; }), soNaMemoria: !cabe }; },
+      pendentes: function () { var m = minhas(); return { faltam: m.filter(function (x) { return !x.erro; }).length, erros: m.filter(function (x) { return x.erro; }), soNaMemoria: !cabe, parada: parada || navigator.onLine === false }; },
       itens: function () { return minhas().filter(function (x) { return !x.erro; }); },
       descartar: tirar,
       ouvir: function (fn) { ouvintes.push(fn); return function () { ouvintes = ouvintes.filter(function (x) { return x !== fn; }); }; },
@@ -1063,8 +1168,8 @@ window.KHN = (function () {
           var x = eu() && minhas().find(function (y) { return !y.erro; });
           if (!x) return Promise.resolve();
           saindo = x.id;
-          return K.api(x.rota, x.dados, x.id).then(function (r) { var fn = retornos[x.id]; tirar(x.id); if (fn) fn(r); return proxima(); }, function (e) {
-            if (['REDE', 'LOGIN', 'OCUPADO', 'INTERNO', 'INDISPONIVEL'].indexOf(e.codigo) >= 0 || /processado/.test(e.message)) { agendar(15000); return; }
+          return K.api(x.rota, x.dados, x.id).then(function (r) { parada = false; var fn = retornos[x.id]; tirar(x.id); if (fn) fn(r); return proxima(); }, function (e) {
+            if (['REDE', 'LOGIN', 'OCUPADO', 'INTERNO', 'INDISPONIVEL'].indexOf(e.codigo) >= 0 || /processado/.test(e.message)) { parada = true; ouvintes.forEach(function (fn) { fn(); }); agendar(15000); return; }
             guardar(ler().map(function (y) { return y.id === x.id ? Object.assign({}, y, { erro: e.message }) : y; })); return proxima();
           });
         }
@@ -1083,7 +1188,7 @@ window.KHN = (function () {
     function ver() {
       if (!faixa.isConnected && faixa.dataset.vista) return parar();
       var p = fila.pendentes(); faixa.dataset.vista = '1';
-      faixa.replaceChildren.apply(faixa, [p.faltam ? el('p', { class: 'recado alerta' }, (p.faltam === 1 ? '1 registro ainda não enviado. ' : p.faltam + ' registros ainda não enviados. ') + (p.soNaMemoria ? 'Não feche esta tela até a internet voltar.' : 'Vai sozinho quando houver internet.')) : null].concat(p.erros.map(function (x) {
+      faixa.replaceChildren.apply(faixa, [p.faltam && !p.parada && !p.soNaMemoria ? el('p', { class: 'recado neutro' }, 'Enviando…') : p.faltam ? el('p', { class: 'recado alerta' }, (p.faltam === 1 ? '1 registro ainda não enviado. ' : p.faltam + ' registros ainda não enviados. ') + (p.soNaMemoria ? 'Não feche esta tela até a internet voltar.' : 'Vai sozinho quando houver internet.')) : null].concat(p.erros.map(function (x) {
         return el('p', { class: 'recado' }, 'Não foi aceito: ' + x.erro + ' ', K.botao('Entendi', function () { fila.descartar(x.id); }, 'liso'));
       })).filter(Boolean));
     }
@@ -1203,7 +1308,7 @@ window.KHN = (function () {
     var uso = adm ? K.api('sistema.uso') : null; if (uso) uso.catch(function () { /* a falha aparece no lugar dela */ });
     K.carregar(area, function () { return K.api('sistema.sobre').then(function (r) { ms = Date.now() - inicio; return r; }); }, function (s) {
       var lugar = el('div', { class: 'pilha-larga' }); lugar.dataset.visita = area.dataset.visita;
-      if (adm) K.carregar(lugar, function () { var p = uso || K.api('sistema.uso'); uso = null; return p; }, function (u) { return el('div', { class: 'pilha-larga' }, secao('Capacidade', capacidade(u)), secao('Funcionamento', situacao(u, ms))); });
+      if (adm) K.carregar(lugar, function () { var p = uso || K.api('sistema.uso'); uso = null; return p; }, function (u) { return el('div', { class: 'pilha-larga' }, secao('Capacidade', capacidade(u)), secao('Funcionamento', situacao(u, ms))); }, { memoria: false });
       return el('div', { class: 'pilha-larga sobre' },
         el('div', { class: 'quadro painel' }, ficha([['Sistema', s.sistema], ['Versão', s.base + (s.atualizadoEm ? ', instalada em ' + quando(s.atualizadoEm) : '')], ['Ramo', s.ramo], ['Desenvolvido por', sup.nome || 'KHN Soluções'],
           ['Suporte', sup.whatsapp || sup.email ? [sup.whatsapp ? K.formato.telefone(sup.whatsapp) : null, sup.whatsapp && sup.email ? ', ' : null, sup.email || null] : null]])),
@@ -1219,7 +1324,7 @@ window.KHN = (function () {
           ['Internet', 'Necessária para usar o sistema.' + (s.recursos.some(function (r) { return /^(Checklist|Visitas)/.test(r.titulo); }) ? ' Checklists e visitas já abertos continuam sem ela e enviam depois.' : '')]
         ])))
       );
-    });
+    }, { memoria: false });
   };
 })();
 ;
@@ -1435,7 +1540,7 @@ KHN.agenda = (function () {
     var livre = el('input', { type: 'checkbox', onchange: function () { manual.hidden = !livre.checked; lista.hidden = livre.checked; } });
     var manual = el('div', { class: 'linha', hidden: true }, el('div', {}, el('label', { for: 'enc-data' }, 'Data'), dia), el('div', {}, el('label', { for: 'enc-hora' }, 'Horário'), hor));
     var lista = el('div', { 'data-visita': 'x' });
-    function buscar() { data = hora = ''; lista.replaceChildren(); lista.dataset.visita = String(Math.random()); K.carregar(lista, function () { return K.api('agenda.horarios', pedido); }, function (r) { return A.escolher(r, function (d, h) { data = d; hora = h; }, { data: dataInicial }); }); }
+    function buscar() { data = hora = ''; lista.replaceChildren(); lista.dataset.visita = String(Math.random()); K.carregar(lista, function () { return K.api('agenda.horarios', pedido); }, function (r) { return A.escolher(r, function (d, h) { data = d; hora = h; }, { data: dataInicial }); }, { memoria: false }); }
     // Agenda por profissional: escolher alguém mostra só os horários dessa pessoa.
     var pros = (profissionais || []).filter(function (p) { return !p.servicos.length || p.servicos.indexOf(pedido.servicoId) >= 0; }), sel = null;
     if (pros.length) { sel = el('select', { class: 'entrada', id: 'enc-quem', onchange: function () { pedido.equipeId = sel.value; buscar(); } }, el('option', { value: '' }, 'Quem estiver livre'), pros.map(function (p) { return el('option', { value: p.id }, p.nome); })); sel.value = pedido.equipeId || ''; if (!sel.value) pedido.equipeId = ''; }
@@ -1574,7 +1679,7 @@ KHN.agenda = (function () {
         nova: function (u) { return u ? { dia: (Number(u.dia) + 1) % 7, inicio: u.inicio, fim: u.fim, ultimoInicio: u.ultimoInicio } : { dia: 1, inicio: '09:00', fim: '18:00' }; },
         colunas: [{ nome: 'dia', rotulo: 'Dia', opcoes: DIAS.map(function (d, i) { return { valor: i, rotulo: d }; }) }, { nome: 'inicio', rotulo: 'Das', tipo: 'hora' }, { nome: 'fim', rotulo: 'Até as', tipo: 'hora' }, { nome: 'ultimoInicio', rotulo: 'Último início', tipo: 'hora' }] }],
       { valores: { faixas: faixas }, acao: 'Salvar horários', enviar: function (d) { return salvar(d).then(function () { K.aviso('Horários salvos.'); }); } }));
-    });
+    }, { memoria: false });
     var tabela = K.registros(folgas, { buscar: function () { return K.api('bloqueios.listar').then(function (r) { return r.filter(function (b) { return b.dataFim >= hoje; }); }); }, ordenar: function (a, b) { return a.dataInicio < b.dataInicio ? -1 : 1; }, lista: {
       nome: ['bloqueio', 'bloqueios'], aoAbrir: bloquear, vazio: { titulo: 'Nenhum bloqueio', texto: 'Folgas, férias e compromissos entram aqui e somem do portal.' },
       colunas: [{ rotulo: 'Período', valor: periodo }, { rotulo: 'Motivo', valor: function (b) { return b.motivo; } }] } });
@@ -1618,7 +1723,7 @@ KHN.agenda = (function () {
    */
   function abrir(area, id, op) {
     var visita = area.dataset.visita, n = 0, lugar = el('div', { tabindex: '-1' }); area.replaceChildren(lugar); scrollTo(0, 0); buscar();
-    function buscar(pronta) { lugar.replaceChildren(); lugar.dataset.visita = visita + 'v' + (++n); K.carregar(lugar, function () { return pronta ? Promise.resolve(pronta) : K.api('visitas.obter', { id: id }); }, function (v) { return montar(comFila(v)); }); lugar.focus({ preventScroll: true }); }
+    function buscar(pronta) { lugar.replaceChildren(); lugar.dataset.visita = visita + 'v' + (++n); K.carregar(lugar, function () { return pronta ? Promise.resolve(pronta) : K.api('visitas.obter', { id: id }); }, function (v) { return montar(comFila(v)); }, { memoria: false }); lugar.focus({ preventScroll: true }); }
     function aqui() { return area.contains(lugar) && lugar.isConnected; }
     function montar(v) {
       var hosp = v.tipo === 'HOSPEDAGEM', andando = v.situacao === 'EM_ANDAMENTO', edita = pode(), ck = v.checklist && andando && edita && K.checklist ? K.checklist.preencher(v.checklist) : null;
@@ -1628,8 +1733,10 @@ KHN.agenda = (function () {
       function guardarRelato() { fila.por('visitas.relatar', { id: v.id, relato: relato.value.trim() }, { junta: 'relato|' + v.id }); }
       function terminar() {
         if (ck && ck.mostrarFalta()) return;
+        fila.itens().forEach(function (x) { if (x.rota === 'visitas.relatar' && x.dados.id === v.id) fila.descartar(x.id); }); // a saída já leva o relato
         fila.por('visitas.saida', { id: v.id, quando: K.momento(), relato: relato.value.trim() }, { aoEnviar: function (r) { if (aqui()) buscar(r); K.aviso(hosp ? 'Registro do dia fechado.' : 'Visita encerrada.'); } });
-        fila.enviar().then(function () { if (fila.pendentes().faltam && aqui()) { buscar(Object.assign({}, v)); K.aviso('Guardado no aparelho. Vai sozinho quando houver internet.'); } });
+        buscar(comFila(Object.assign({}, v)));
+        fila.enviar().then(function () { var p = fila.pendentes(); if (!aqui()) return; if (p.erros.length) buscar(); else if (p.faltam) K.aviso('Guardado no aparelho. Vai sozinho quando houver internet.'); });
       }
       pintar();
       if (edita && v.situacao === 'MARCADA' && v.data <= K.hoje()) acoes.append(K.botao(hosp ? 'Começar o registro do dia' : 'Cheguei', chegar, 'principal'));
@@ -1646,7 +1753,7 @@ KHN.agenda = (function () {
         quadro('', [K.fichas([[hosp ? '' : 'Endereço', hosp ? '' : v.endereco], ['Duração', hosp || !v.duracaoMin ? '' : v.duracaoMin + ' minutos'], ['Cuidador', v.equipeNome], ['Chave', v.chave === 'RECEBIDA' ? 'Está com a gente' : v.chave === 'DEVOLVIDA' ? 'Já devolvida' : ''], ['Acesso à casa', hosp ? '' : v.acesso], ['Observações', v.observacoes], [hosp ? 'Início' : 'Chegada', hora(v.chegada)], [hosp ? 'Fim' : 'Saída', hora(v.saida)], ['Motivo', v.motivo]]),
           el('div', { class: 'acoes', style: 'justify-content:flex-start' }, !hosp && v.mapa ? externo('Abrir no mapa', mapa(v.mapa)) : null, v.whatsapp ? externo('WhatsApp do tutor', K.whatsapp(v.whatsapp)) : null)]),
         v.fichas.map(function (a) { var x = K.animal.rotina(a); return el('details', { class: 'quadro ck-secao ficha-animal', open: v.situacao !== 'FEITA' && v.fichas.length === 1 }, el('summary', {}, K.animal.retrato(a), el('span', {}, el('strong', {}, a.nome), el('small', {}, K.animal.descricao(a)), (a.remediosHoje || []).length ? el('small', { class: 'cuidado' }, 'Remédio: ' + a.remediosHoje.map(function (r) { return r.nome + ', ' + r.horarios; }).join('; ')) : null, a.saude ? el('small', { class: 'cuidado' }, 'Tem observação de saúde') : null)), x.children.length ? x : el('p', { class: 'vago' }, 'Ficha sem orientações. Complete em Animais.')); }),
-        andando && v.semServidor && K.ativo('checklist') ? el('p', { class: 'recado neutro' }, 'A lista de tarefas aparece assim que a chegada for enviada.') : null, ck ? ck.elemento : v.checklist && K.checklist ? K.checklist.mostrar(v.checklist) : null,
+        andando && v.semServidor && K.ativo('checklist') ? el('p', { class: 'recado neutro' }, 'A lista de tarefas aparece assim que a chegada for enviada.') : null, v.situacao === 'FEITA' && v.semServidor && v.checklist ? el('p', { class: 'recado neutro' }, 'As tarefas respondidas aparecem aqui assim que forem enviadas.') : ck ? ck.elemento : v.checklist && K.checklist ? K.checklist.mostrar(v.checklist) : null,
         andando ? quadro('Para o tutor', [el('div', { class: 'campo' }, el('label', { for: 'relato-' + v.id }, 'Como foi'), relato), lugarFotos, edita ? el('div', {}, K.botaoFoto('Tirar foto', function (u) { if (fotos.length >= 10) return K.aviso('Até 10 fotos por visita.', true); var ref = crypto.randomUUID ? crypto.randomUUID() : 'v' + Date.now() + Math.random().toString(36).slice(2, 8); locais[ref] = u; fotos.push({ ref: ref }); fila.por('visitas.foto', { id: v.id, ref: ref, base64: u.slice(u.indexOf(',') + 1) }); pintar(); })) : null]) : v.situacao === 'FEITA' && (v.relato || fotos.length) ? quadro('Para o tutor', [v.relato ? el('p', { class: 'texto-livre' }, v.relato) : null, lugarFotos]) : null, v.situacao === 'MARCADA' ? null : acoes);
     }
   }
@@ -1821,7 +1928,7 @@ KHN.agenda = (function () {
     var tempo = setInterval(function () { if (!aqui()) return clearInterval(tempo); if (ler().length) tentarSubir(); }, 30000);
     function tentarSubir() { var tarde = ler().some(function (x) { return x.atrasada || x.erro; }); return subir().then(function (n) { if (n && tarde && aqui()) { K.aviso(n === 1 ? '1 venda guardada foi enviada.' : n + ' vendas guardadas foram enviadas.'); recarregar(); } }); }
     lugar.dataset.visita = visita;
-    var recarregar = K.carregar(lugar, function () { return K.api('vendas.preparar'); }, function (r) { o = r; desvio = Date.parse(r.agora + 'Z') - Date.now(); carrinho = carrinho.filter(function (i) { return r.produtos.some(function (p) { return p.id === i.p.id; }); }); cabecalho(); mostrarFila(); return r.caixa ? balcao() : fechado(); });
+    var recarregar = K.carregar(lugar, function () { return K.api('vendas.preparar'); }, function (r) { o = r; desvio = Date.parse(r.agora + 'Z') - Date.now(); carrinho = carrinho.filter(function (i) { return r.produtos.some(function (p) { return p.id === i.p.id; }); }); cabecalho(); mostrarFila(); return r.caixa ? balcao() : fechado(); }, { memoria: false });
     tentarSubir();
     function agora() { return new Date(Date.now() + desvio).toISOString().slice(0, 19); } // relógio do servidor, no fuso da empresa
 
@@ -2532,7 +2639,7 @@ KHN.agenda = (function () {
           { nome: 'cego', rotulo: 'Às cegas: quem conta não vê o saldo do sistema', tipo: 'booleano' }] });
       }
     }
-    function abrir(id) { limpar(); area.append(voltar()); K.carregar(area, function () { return K.api('inventarios.obter', { id: id }); }, function (i) { mostrar(i); return el('span'); }); }
+    function abrir(id) { limpar(); area.append(voltar()); K.carregar(area, function () { return K.api('inventarios.obter', { id: id }); }, function (i) { mostrar(i); return el('span'); }, { memoria: false }); }
     function voltar() { return K.botao('Voltar para os inventários', listar, 'liso'); }
 
     function mostrar(i) {
@@ -3666,7 +3773,7 @@ KHN.agenda = (function () {
         })) : null,
         s.pendente && !r.impedimento ? el('div', { class: 'acoes', style: 'justify-content:flex-start' }, K.botao('Registrar pagamento', function () { registrar(entidade, id, r, mudou); })) : null);
     }
-    K.carregar(area, function () { return K.api('pagamentos.obter', { entidade: entidade, id: id }); }, montar);
+    K.carregar(area, function () { return K.api('pagamentos.obter', { entidade: entidade, id: id }); }, montar, { memoria: false });
     return area;
   }
   K.pagamentos = { quadro: quadro };
@@ -3976,7 +4083,7 @@ KHN.agenda = (function () {
       if (!ms.length) return K.aviso(admin() ? 'Crie antes um modelo, em Modelos de checklist.' : 'Ainda não há modelo de checklist. Fale com quem administra.', true);
       K.editar({ titulo: 'Começar checklist', rota: 'checklists.iniciar', acao: 'Começar', feito: 'Checklist aberto.', valores: { modeloId: ms[0].id, previsto: K.hoje() }, aoSalvar: function (c) { abrir(c.id, c); }, campos: [{ nome: 'modeloId', rotulo: 'Checklist', obrigatorio: true, opcoes: ms.map(function (m) { return { valor: m.id, rotulo: m.nome }; }) }, { nome: 'assunto', rotulo: 'Sobre o quê', limite: 120, ajuda: 'Exemplo: Ordem 12, carro branco, sala 3.' }, { nome: 'clienteId', rotulo: 'Cliente', tipo: 'busca', itens: o.clientes.map(function (c) { return { id: c.id, nome: c.nome, detalhe: '' }; }) }, { nome: 'previsto', rotulo: 'Data', tipo: 'data', meia: true, obrigatorio: true }].concat(responsavel(o)) });
     }
-    function abrir(id, pronto) { K.carregar(lugar(), function () { return pronto ? Promise.resolve(pronto) : K.api('checklists.obter', { id: id }); }, tela); scrollTo(0, 0); }
+    function abrir(id, pronto) { K.carregar(lugar(), function () { return pronto ? Promise.resolve(pronto) : K.api('checklists.obter', { id: id }); }, tela, { memoria: false }); scrollTo(0, 0); }
     function tela(c) {
       var aberto = c.situacao === 'ABERTO', edita = aberto && pode(), p = edita ? preencher(c) : null;
       function encerrar(para, titulo, texto, acao) { return K.botao(acao, function () { K.pedirMotivo({ titulo: titulo, texto: texto, rota: 'checklists.encerrar', dados: { id: c.id, para: para }, acao: acao, feito: function (r) { if (para === 'ABERTO') abrir(c.id, r); else lista(); K.aviso(para === 'ABERTO' ? 'Checklist reaberto.' : 'Checklist cancelado.'); } }); }, para === 'ABERTO' ? '' : 'perigo'); }
@@ -4370,7 +4477,7 @@ KHN.agenda = (function () {
 (function () {
   'use strict';
   var K = KHN, el = K.el;
-  K.modulo({ nome: 'inicio', telas: [{ rota: 'inicio', titulo: 'Início', icone: 'inicio', primeira: true, mostrar: function (area) {
+  K.modulo({ nome: 'inicio', telas: [{ rota: 'inicio', titulo: 'Início', icone: 'inicio', primeira: true, adiantar: 'inicio.obter', mostrar: function (area) {
     area.append(K.topo(new Date().toLocaleDateString('pt-BR', { timeZone: window.MARCA.fuso, weekday: 'long', day: 'numeric', month: 'long' }).replace(/^./, function (c) { return c.toUpperCase(); })));
     K.carregar(area, function () { return K.api('inicio.obter'); }, function (r) {
       if (!r.numeros.length && !r.avisos.length) return el('div', { class: 'quadro estado' }, el('h2', {}, 'Tudo em dia'), el('p', {}, 'Os números e avisos aparecem aqui conforme o sistema é usado.'));
