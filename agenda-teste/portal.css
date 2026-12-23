@@ -1,0 +1,33 @@
+/* portal.css — página de agendamento do cliente. */
+.portal-topo { display: flex; align-items: center; justify-content: space-between; gap: 1rem; max-width: 70rem; margin: 0 auto; padding: 1rem 1.25rem; }
+.portal-topo .marca { padding: 0; font-size: 1.0625rem; }
+.portal-corpo { max-width: 70rem; margin: 0 auto; padding: clamp(1rem, 5vw, 3.5rem) 1.25rem 4rem; outline: none; }
+.inicio { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 2rem clamp(2rem, 6vw, 5rem); align-items: start; }
+.inicio h1 { font-size: clamp(2rem, 5vw, 3.25rem); line-height: 1.08; font-weight: 720; letter-spacing: -.025em; }
+.apresentacao { display: grid; gap: 1.25rem; justify-items: start; }
+.apresentacao address { font-style: normal; }
+.servicos { display: grid; border-top: 1px solid var(--linha); }
+.servico { display: grid; gap: .5rem; padding: 1.25rem 0; border-bottom: 1px solid var(--linha); }
+.servico h2 { font-size: 1.25rem; }
+.servico p { color: var(--suave); }
+.duracoes { display: flex; flex-wrap: wrap; gap: .625rem; margin-top: .25rem; }
+.duracoes button { display: flex; align-items: baseline; gap: .75rem; min-height: 3rem; padding: .5rem 1rem; border: 1px solid var(--borda-campo); border-radius: .75rem; background: var(--folha); color: var(--texto); font: inherit; font-weight: 650; cursor: pointer; }
+.duracoes button:hover { border-color: var(--acento); background: var(--selecao); }
+.duracoes span { font-weight: 400; color: var(--suave); }
+.proximo { font-size: .9375rem; }
+.etapa { max-width: 34rem; margin: 0 auto; display: grid; gap: 1.5rem; }
+.etapa .voltar { justify-self: start; margin-left: -.75rem; }
+.etapa header { display: grid; gap: .375rem; }
+.etapa header p { color: var(--suave); }
+.armadilha { position: absolute; left: -9999px; }
+.continuar { position: sticky; bottom: 0; padding: .75rem 0 calc(.75rem + env(safe-area-inset-bottom)); background: var(--fundo); }
+.continuar .botao { width: 100%; min-height: 3.25rem; }
+.protocolo { padding: 1.25rem; border-radius: .875rem; background: var(--certo-fundo); color: var(--certo); }
+.protocolo strong { display: block; font-size: 1.75rem; letter-spacing: .03em; font-variant-numeric: tabular-nums; }
+.portal-rodape { max-width: 70rem; margin: 0 auto; padding: 1.5rem 1.25rem 2.5rem; color: var(--suave); }
+@media (min-width: 60rem) {
+  .etapa.larga { max-width: 58rem; }
+  .etapa.larga .escolha { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 3rem; align-items: start; }
+  .etapa.larga .continuar { width: calc(50% - 1.5rem); justify-self: end; }
+}
+@media (max-width: 52rem) { .inicio { grid-template-columns: minmax(0, 1fr); } }
