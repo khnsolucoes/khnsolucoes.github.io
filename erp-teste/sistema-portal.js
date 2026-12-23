@@ -153,6 +153,8 @@ window.KHN = (function () {
   function recuperar(chave) { try { return JSON.parse(sessionStorage.getItem(chave)); } catch (e) { return null; } }
 
   /* ---------- Servidor ---------- */
+  /** Promise que desiste depois de ms, como se a rede tivesse faltado. */
+  function comPrazo(p, ms) { return new Promise(function (sim, nao) { var t = setTimeout(function () { nao(falha('REDE', SEM_REDE)); }, ms); p.then(sim, nao).finally(function () { clearTimeout(t); }); }); }
   function falha(codigo, mensagem) { var e = new Error(mensagem); e.codigo = codigo; return e; }
   var SEM_REDE = 'Sem resposta do servidor. Confira a internet e tente novamente.';
 
@@ -160,7 +162,7 @@ window.KHN = (function () {
     var c = new AbortController(), t = setTimeout(function () { c.abort(); }, 45000);
     return fetch(url, Object.assign({ signal: c.signal }, opcoes)).then(function (r) {
       return r.json().then(function (j) { return { status: r.status, corpo: j }; });
-    }).catch(function () { throw falha('REDE', SEM_REDE); }).finally(function () { clearTimeout(t); });
+    }).catch(function () { throw falha('REDE', navigator.onLine === false ? 'Sem internet. Tente de novo quando a rede voltar.' : SEM_REDE); }).finally(function () { clearTimeout(t); });
   }
   function enviar(corpo) {
     if (CFG.enviar) return CFG.enviar(corpo);
@@ -171,7 +173,7 @@ window.KHN = (function () {
   function resultado(r) {
     if (r && r.ok) return r.dados;
     var e = r && r.erro || {};
-    throw falha(e.codigo || 'INTERNO', e.mensagem || 'Não foi possível concluir a operação.');
+    var f = falha(e.codigo || 'INTERNO', e.mensagem || 'Não foi possível concluir a operação.'); f.detalhes = e.detalhes || null; throw f;
   }
 
   /* ---------- Memória de leituras ---------- */
@@ -184,13 +186,17 @@ window.KHN = (function () {
    */
   var LEMBRAR_MS = 30 * 60000, FRESCO_MS = 10000, LEMBRAR_TAMANHO = 8e6;
   var lidas = {}, escritas = 0, leitura = null, adiantadas = {}, repor = [], reposicao = null;
-  function chaveDe(acao, dados) { return acao + ' ' + JSON.stringify(dados || {}); }
+  /** A ordem dos campos não importa; campo sem valor é como não enviado. */
+  function chaveDe(acao, dados) { var d = dados || {}, r = {}; Object.keys(d).sort().forEach(function (k) { if (d[k] !== undefined) r[k] = d[k]; }); return acao + ' ' + JSON.stringify(r); }
+  /** Preenchido por semrede.js: o que guarda no aparelho e responde sem internet. */
+  var ao = { lembrou: null, gravou: null, contato: null, sobrepor: null, trocarIds: null, reserva: null, limite: null };
   function lembrada(k) { var m = lidas[k]; return m && !m.velha && Date.now() - m.quando < LEMBRAR_MS && m.dia === hoje() ? m : null; }
   function lembrar(k, r, antes, inicio) {
     if (!r || !r.ok || !r.lidas || !r.lidas.length || antes !== escritas) return;
-    lidas[k] = { texto: JSON.stringify(r.dados), tabelas: r.lidas, quando: inicio, dia: hoje(), vista: !!(lidas[k] && lidas[k].vista) };
+    lidas[k] = { texto: JSON.stringify(r.dados), tabelas: r.lidas, quando: inicio, dia: hoje(), vista: !!(lidas[k] && lidas[k].vista), levar: !!(lidas[k] && lidas[k].levar) };
+    if (ao.lembrou) ao.lembrou(k);
     var ks = Object.keys(lidas).sort(function (a, b) { return lidas[b].quando - lidas[a].quando; }), soma = 0;
-    ks.forEach(function (x) { soma += lidas[x].texto.length; if (soma > LEMBRAR_TAMANHO) delete lidas[x]; });
+    ks.forEach(function (x) { soma += lidas[x].texto.length; if (soma > (ao.limite && ao.limite() || LEMBRAR_TAMANHO)) delete lidas[x]; });
   }
   /** Sem lista de tabelas, não se sabe o que mudou: nenhuma vale mais como atual. */
   function esquecer(tabelas) {
@@ -223,8 +229,9 @@ window.KHN = (function () {
   /** Sem resposta, vale a última leitura desta página, mesmo velha: a tela diz de que hora ela é. Com reserva à mão, não espera 45 segundos. */
   function comReserva(c, k, pedido) {
     if (!lidas[k] || c.espera === 'sempre') return pedido;
-    return new Promise(function (sim, nao) { var t = setTimeout(function () { nao(falha('REDE', SEM_REDE)); }, 12000); pedido.then(sim, nao).finally(function () { clearTimeout(t); }); }).catch(function (e) {
+    return comPrazo(pedido, 12000).catch(function (e) {
       if (e.codigo !== 'REDE' || !lidas[k]) throw e;
+      if (ao.reserva) ao.reserva(); // passado o prazo, o que está no aparelho não serve mais
       c.semRede = Math.min(c.semRede || Infinity, lidas[k].quando);
       return JSON.parse(lidas[k].texto);
     });
@@ -247,15 +254,31 @@ window.KHN = (function () {
     return Promise.all(c.conferir.map(function (x) { return uma(x, 3); })).then(function (l) { return l.indexOf(true) >= 0; });
   }
 
-  function api(acao, dados, idPedido) { return leitura && !idPedido ? lerLembrando(leitura, acao, dados) : chamar(acao, dados, idPedido); }
+  /** extra (só em gravação): { guardado, lidoEm }. O que espera envio no aparelho aparece por cima da resposta do servidor. */
+  function api(acao, dados, idPedido, extra) {
+    if (idPedido) return chamar(acao, dados, idPedido, null, extra);
+    if (ao.trocarIds) dados = ao.trocarIds(dados);
+    var novo = ao.sobrepor && dados && /^NOVO-/.test(dados.id || '') ? ao.sobrepor(acao, dados) : undefined;
+    if (novo !== undefined) return Promise.resolve(novo);
+    return (leitura ? lerLembrando(leitura, acao, dados) : lerSolta(acao, dados)).then(function (r) { if (!ao.sobrepor) return r; var s = ao.sobrepor(acao, dados || {}, r); return s === undefined ? r : s; });
+  }
+  /** Leitura fora de carregar(), como as opções de um formulário. Sem rede, vale a que o aparelho levou. */
+  function lerSolta(acao, dados) {
+    var k = chaveDe(acao, dados), m = lidas[k];
+    if (!m || !m.levar) return chamar(acao, dados);
+    return chamar(acao, dados, null, k).catch(function (e) { if (e.codigo !== 'REDE' || !lidas[k]) throw e; if (ao.reserva) ao.reserva(); return JSON.parse(lidas[k].texto); });
+  }
 
   /** Sessão vencida abre o login por cima da tela e depois repete a chamada: nada do que foi digitado se perde. */
-  function chamar(acao, dados, idPedido, guardarComo) {
+  function chamar(acao, dados, idPedido, guardarComo, extra) {
+    // Aberto sem internet e ainda sem login: a pessoa escolhe quando entrar, sem janela no meio do que está fazendo.
+    if (ao.semLogin && ao.semLogin() && usuario) return Promise.reject(falha('REDE', navigator.onLine === false ? 'Sem internet. Tente de novo quando a rede voltar.' : 'Entre de novo para falar com o servidor.'));
     function tentar() {
       var antes, inicio;
-      return sessao.token().then(function (t) { antes = escritas; inicio = Date.now(); return enviar({ acao: acao, dados: dados || {}, token: t, idPedido: idPedido }); }).then(function (r) {
+      return sessao.token().then(function (t) { antes = escritas; inicio = Date.now(); return enviar(Object.assign({ acao: acao, dados: (idPedido && ao.trocarIds ? ao.trocarIds(dados) : dados) || {}, token: t, idPedido: idPedido }, extra)); }).then(function (r) {
+        if (r && r.ok && ao.contato) ao.contato();
         if (guardarComo) lembrar(guardarComo, r, antes, inicio);
-        if (idPedido) { escritas++; if (r && r.ok) esquecer(r.gravadas); else if (!r || !r.erro || r.erro.codigo === 'INTERNO') esquecer(); }
+        if (idPedido) { escritas++; if (r && r.ok) esquecer(r.gravadas); else if (!r || !r.erro || r.erro.codigo === 'INTERNO') esquecer(); if (ao.gravou) ao.gravou(); }
         return resultado(r);
       }, function (e) { if (idPedido) { escritas++; esquecer(); } throw e; }); // sem resposta, a gravação pode ter acontecido
     }
@@ -278,7 +301,7 @@ window.KHN = (function () {
   /* ---------- Login ---------- */
   var sessao = (function () {
     var atual = recuperar('khn.sessao'), pendente = null, renovando = null;
-    function definir(s) { atual = s; guardar('khn.sessao', s); }
+    function definir(s) { atual = s; guardar('khn.sessao', s); if (s && usuario && ao.entrou) setTimeout(ao.entrou); }
     function firebase(caminho, corpo) {
       return buscarJson(caminho + encodeURIComponent(info.login.apiKey), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(corpo) });
     }
@@ -373,8 +396,9 @@ window.KHN = (function () {
             .then(function (u) { if (u.email !== antes.email) location.reload(); });
         });
       },
-      sair: function () { definir(null); if (window.google && google.accounts) google.accounts.id.disableAutoSelect(); mudarEndereco('', true); location.reload(); }
+      sair: function () { if (ao.sair) ao.sair().then(function (sim) { if (sim) sairJa(); }); else sairJa(); }
     };
+    function sairJa() { definir(null); if (window.google && google.accounts) google.accounts.id.disableAutoSelect(); mudarEndereco('', true); location.reload(); }
   })();
 
   function linkPrivacidade() { return CFG.enviar ? null : el('a', { class: 'link', href: (document.documentElement.dataset.raiz || '') + 'privacidade.html', target: '_blank', rel: 'noopener' }, 'Privacidade'); }
@@ -545,8 +569,10 @@ window.KHN = (function () {
     var gravar = gravador(op.rota), j;
     var f = formulario(op.campos, { valores: op.valores, acao: op.acao, extra: (op.extra || []).map(function (x) { return botao(x.texto, function (ev) { x.acao(function () { j.fechar(); }, ev.currentTarget); }, x.classe); }),
       enviar: function (d) {
-        return Promise.resolve(op.preparar ? op.preparar(d) : Object.assign(op.valores && op.valores.id ? { id: op.valores.id } : {}, d)).then(gravar).then(function (r) {
-          j.fechar(); aviso(op.feito || 'Alterações salvas.'); return op.aoSalvar && op.aoSalvar(r);
+        return Promise.resolve(op.preparar ? op.preparar(d) : Object.assign(op.valores && op.valores.id ? { id: op.valores.id } : {}, d)).then(function (x) {
+          return ao.podeGuardar && ao.podeGuardar(op.rota) ? ao.guardar(op.rota, x, op.registro || op.valores) : gravar(x); // op.registro: o que foi aberto para alterar, quando valores é outra coisa
+        }).then(function (r) {
+          j.fechar(); aviso(r && r.pendente ? 'Guardado no aparelho. Vai sozinho quando houver internet.' : op.feito || 'Alterações salvas.'); return op.aoSalvar && op.aoSalvar(r);
         });
       } });
     j = janela(op.titulo, op.antes ? [op.antes, f] : f, { larga: op.larga, podeFechar: function () { return f.alterado() ? confirmar('Descartar o que foi digitado?', 'As alterações ainda não foram salvas.', 'Descartar', true) : true; } });
@@ -576,7 +602,7 @@ window.KHN = (function () {
         return el('tr', {}, op.colunas.map(function (c, n) {
           var v = c.valor(item), branco = v === '' || v === null || v === undefined;
           return el('td', { 'data-rotulo': c.rotulo, class: (c.numero ? 'numero ' : '') + (c.curto ? 'curto ' : '') + (branco ? 'em-branco' : '') },
-            n === 0 && op.aoAbrir ? el('button', { type: 'button', class: 'abrir', 'data-id': item.id, onclick: function () { op.aoAbrir(item); } }, v) : v);
+            n === 0 && op.aoAbrir ? el('button', { type: 'button', class: 'abrir', 'data-id': item.id, onclick: function () { op.aoAbrir(item); } }, v) : v, n === 0 && item.pendente ? el('span', { class: 'etiqueta ' + (item.pendente === 'erro' ? 'erro' : 'alerta') + ' espera-envio' }, item.pendente === 'erro' ? 'Não aceito' : 'Aguardando envio') : null);
         }));
       }));
       if (!achados.length) corpo.replaceChildren(el('tr', {}, el('td', { colspan: op.colunas.length, class: 'vago' }, 'Nada encontrado para "' + termo + '".')));
@@ -616,10 +642,11 @@ window.KHN = (function () {
         if (c.semRede) semConferir(c.semRede, n); else if (c.conferir.length) confirmarLeitura(c, n);
       }).catch(function (e) { if (vale(n)) erro(e); });
     }
-    function faixa(texto, acao) { lugar.prepend(el('div', { class: 'recado alerta novidade', role: 'status' }, el('span', {}, texto), botao(acao, ir, 'liso'))); }
+    function faixa(texto, acao, fazer) { lugar.prepend(el('div', { class: 'recado alerta novidade', role: 'status' }, el('span', {}, texto), botao(acao, fazer || ir, 'liso'))); }
     function semConferir(quando, n) {
       var d = new Date(quando), dia = d.toLocaleDateString('sv-SE', { timeZone: MARCA.fuso });
-      faixa('Não deu para conferir com o servidor. Estes dados são ' + (dia === hoje() ? '' : 'de ' + formato.data(dia) + ', ') + 'das ' + d.toLocaleTimeString('pt-BR', { timeZone: MARCA.fuso, hour: '2-digit', minute: '2-digit' }) + '.', 'Tentar de novo');
+      var entrar = ao.semLogin && ao.semLogin() && navigator.onLine !== false;
+      faixa((navigator.onLine === false ? 'Sem internet.' : entrar ? 'Entre de novo para atualizar.' : 'Não deu para conferir com o servidor.') + ' Estes dados são ' + (dia === hoje() ? '' : 'de ' + formato.data(dia) + ', ') + 'das ' + d.toLocaleTimeString('pt-BR', { timeZone: MARCA.fuso, hour: '2-digit', minute: '2-digit' }) + '.', entrar ? 'Entrar' : 'Tentar de novo', entrar ? function () { KHN.entrarDeNovo(); } : ir);
       addEventListener('online', function () { if (vale(n) && lugar.isConnected && !mexeu) ir(); }, { once: true });
     }
     /** Troca sozinha só o que a pessoa ainda não tocou; depois disso avisa e deixa a escolha com ela. */
@@ -823,10 +850,10 @@ window.KHN = (function () {
         { nome: 'nome', rotulo: 'Nome', obrigatorio: true, limite: 120 },
         { nome: 'email', rotulo: 'E-mail', tipo: 'email', obrigatorio: true, ajuda: info.login.tipo === 'google' ? 'O mesmo e-mail da conta Google da pessoa.' : 'O mesmo e-mail cadastrado no login.' },
         { nome: 'perfil', rotulo: 'Perfil', obrigatorio: true, opcoes: opcoes.perfis.map(function (p) { return { valor: p, rotulo: nomePerfil(p) }; }) },
-        { nome: 'ativo', rotulo: 'Pode entrar no sistema', tipo: 'booleano' }].concat(u && u.proprietario || !opcoes.modulos.length ? [] : [{ tipo: 'titulo', rotulo: 'Permissão em cada recurso', ajuda: 'Vale para quem não é administrador. Sem escolha, segue o perfil.' }], u && u.proprietario ? [] : opcoes.modulos.map(function (m) {
+        { nome: 'ativo', rotulo: 'Pode entrar no sistema', tipo: 'booleano' }, { nome: 'semInternet', rotulo: 'Pode usar sem internet', tipo: 'booleano', ajuda: 'O que a pessoa pode ver fica gravado no aparelho dela, por até 24 horas sem conexão.' }].concat(u && u.proprietario || !opcoes.modulos.length ? [] : [{ tipo: 'titulo', rotulo: 'Permissão em cada recurso', ajuda: 'Vale para quem não é administrador. Sem escolha, segue o perfil.' }], u && u.proprietario ? [] : opcoes.modulos.map(function (m) {
           return { nome: 'm-' + m.nome, rotulo: termo(m.titulo), meia: true, obrigatorio: true, opcoes: [{ valor: 'PERFIL', rotulo: m.restrito ? 'Sem acesso (padrão)' : 'Conforme o perfil' }].concat(m.restrito ? [] : [{ valor: 'NADA', rotulo: 'Sem acesso' }], [{ valor: 'VER', rotulo: 'Só ver' }, { valor: 'EDITAR', rotulo: 'Ver e alterar' }, { valor: 'TUDO', rotulo: 'Tudo, inclusive excluir e estornar' }]) };
         })), preparar: function (d) {
-          var r = u ? { id: u.id } : {}; ['nome', 'email', 'perfil', 'ativo'].forEach(function (k) { r[k] = d[k]; });
+          var r = u ? { id: u.id } : {}; ['nome', 'email', 'perfil', 'ativo', 'semInternet'].forEach(function (k) { r[k] = d[k]; });
           if (!(u && u.proprietario)) { // o que foi dado em um recurso hoje desligado continua valendo quando ele voltar
             r.permissoes = Object.assign({}, u && u.permissoes);
             opcoes.modulos.forEach(function (m) { var v = d['m-' + m.nome]; if (v === 'PERFIL') delete r.permissoes[m.nome]; else r.permissoes[m.nome] = v; });
@@ -954,10 +981,13 @@ window.KHN = (function () {
     escolha.value = tema;
     area.append(topo('Minha conta'), el('div', { class: 'quadro painel pilha' },
       el('dl', { class: 'fichas' }, el('dt', {}, 'Nome'), el('dd', {}, usuario.nome), el('dt', {}, 'E-mail'), el('dd', {}, usuario.email), el('dt', {}, 'Perfil'), el('dd', {}, nomePerfil(usuario.perfil))),
-      el('div', { class: 'campo' }, el('label', { for: 'tema' }, 'Aparência'), escolha),
+      el('div', { class: 'campo' }, el('label', { for: 'tema' }, 'Aparência'), escolha), KHN.aparelho ? KHN.aparelho.secao() : null,
       el('div', { class: 'acoes' }, el('span', { class: 'esquerda' }, linkPrivacidade()), botao('Sair', sessao.sair))));
   }
 
+  var levam = [];
+  /** O que o módulo leva para usar sem internet: listas(h) e, com elas em mãos, detalhes(h, ler) → [[rota, dados]]. */
+  function levar(m, listas, detalhes) { levam.push({ modulo: m, listas: listas, detalhes: detalhes }); }
   function modulo(m) {
     Object.assign(TABELAS, m.tabelas); Object.assign(ACOES, m.acoes); // acoes: nome no histórico das ações próprias do módulo
     m.telas.forEach(function (t) {
@@ -995,14 +1025,21 @@ window.KHN = (function () {
     var tela = telas.find(function (t) { return t.rota === rotaAtual(); }) || telas[0];
     var passe = sessao.valida(), adiantada = passe ? enviar({ acao: 'sessao.obter', dados: {}, token: passe }).then(resultado).catch(function () { return null; }) : Promise.resolve(null);
     if (passe && tela && tela.adiantar) { var a = adiantadas[chaveDe(tela.adiantar, {})] = emSilencio(tela.adiantar, {}); a.catch(function () { /* a tela busca ao abrir */ }); }
-    enviar({ acao: 'publico.info' }).then(resultado).then(function (i) {
+    var ap = KHN.aparelho, inicial = enviar({ acao: 'publico.info' }).then(resultado); inicial.catch(function () { /* tratada abaixo */ });
+    (ap ? ap.pronto : Promise.resolve()).then(function () { return ap && ap.podeAbrir() ? comPrazo(inicial, 8000) : inicial; }).then(function (i) {
       info = i;
       return sessao.existe() ? null : sessao.entrar();
     }).then(function () { return adiantada; }).then(function (u) { return u || api('sessao.obter'); }).then(function (u) {
-      usuario = u; montarEstrutura(); navegar();
+      if (ap) return ap.conferirPessoa(u, info).then(function () { return u; });
+      return u;
+    }).then(function (u) {
+      usuario = u; montarEstrutura(); navegar(); if (ap && ap.comecar()) return; // a carga completa já inclui o que as telas pedem
       setTimeout(function () { permitidas().forEach(function (t) { if (t.manter) t.manter(); }); }, 4000); // o que precisa funcionar sem internet
     }).catch(function (e) {
       if (!e.codigo) console.error(e);
+      if (e.codigo === 'REDE' && ap && ap.podeAbrir()) return ap.abrir().then(function (m) { document.querySelectorAll('dialog.entrar').forEach(function (d) { d.remove(); }); info = m.info; usuario = m.usuario; montarEstrutura(); navegar(); ap.comecar(); });
+      if (e.codigo === 'SEM_PERMISSAO' && ap) ap.esvaziar(true);
+      if (e.codigo === 'REDE' && ap && ap.vencido()) { ap.esvaziar(); e.message = 'Passaram 24 horas sem conexão. Por segurança, os dados saíram deste aparelho. Conecte-se à internet para entrar.'; }
       app.replaceChildren(el('div', { class: 'estado', style: 'padding-top:25vh' }, el('h1', {}, e.codigo === 'SEM_PERMISSAO' ? 'Acesso não liberado' : 'Não foi possível abrir o sistema'), el('p', {}, e.codigo ? e.message : 'Recarregue a página para tentar de novo.'),
         e.codigo === 'SEM_PERMISSAO' ? botao('Entrar com outra conta', sessao.sair, 'principal') : botao('Tentar novamente', function () { app.replaceChildren(el('p', { class: 'partida', role: 'status' }, 'Abrindo…')); partir(); }, 'principal')));
     });
@@ -1013,7 +1050,9 @@ window.KHN = (function () {
   document.addEventListener('DOMContentLoaded', iniciar);
 
   return { endereco: endereco, mudarEndereco: mudarEndereco, publica: publica, linkPublico: linkPublico, verPublico: verPublico, campoArquivo: campoArquivo, lerArquivo: lerArquivo, hoje: hoje, numero: numero, lerNumero: lerNumero, whatsapp: whatsapp, baixar: baixar, detalhe: detalhe, executar: executar, pedirMotivo: pedirMotivo, fichas: fichas, etiqueta: etiqueta, el: el, icone: icone, botao: botao, ocupar: ocupar, formato: formato, api: api, gravador: gravador, aviso: aviso, janela: janela, confirmar: confirmar,
-    formulario: formulario, editar: editar, lista: lista, registros: registros, topo: topo, carregar: carregar, manter: manter, manterVarias: manterVarias, recarregar: recarregar, modulo: modulo, ativo: ativo, pode: pode, ajuste: ajuste, termo: termo, irPainel: irPainel, parte: parte, partes: partes, marca: marca, botaoIcone: botaoIcone, linkPrivacidade: linkPrivacidade, faixaDemo: faixaDemo, nomeTabela: nomeTabela,
+    formulario: formulario, editar: editar, lista: lista, registros: registros, topo: topo, carregar: carregar, levar: levar, manter: manter, manterVarias: manterVarias, recarregar: recarregar, modulo: modulo, ativo: ativo, pode: pode, ajuste: ajuste, termo: termo, irPainel: irPainel, parte: parte, partes: partes, marca: marca, botaoIcone: botaoIcone, linkPrivacidade: linkPrivacidade, faixaDemo: faixaDemo, nomeTabela: nomeTabela,
+    interno: { ao: ao, levam: levam, sessao: sessao, enviar: enviar, resultado: resultado, falha: falha, comPrazo: comPrazo, chaveDe: chaveDe, escritas: function () { return escritas; }, lidas: function () { return lidas; }, trocarLidas: function (l) { lidas = l; },
+      modulosDoAparelho: function () { return info; }, demonstracao: !!CFG.enviar }, // só para semrede.js
     portal: function (abrir, m) { paginas.portal = abrir; portalModulo = m; }, paginaAtual: paginaAtual, usuario: function () { return usuario; }, info: function () { return info; } };
 })();
 ;
@@ -1159,20 +1198,28 @@ window.KHN = (function () {
   /**
    * Fila de gravações. Guarda no aparelho, envia na ordem e, sem internet, tenta de novo sozinha. Cada envio tem identificador: não duplica.
    * por(rota, dados, { junta, unir(antes, novo), aoEnviar(resposta) }): com junta, o que ainda não saiu com a mesma chave é unido em um envio só.
+   * novo: identificador provisório de um registro que ainda não existe no servidor; quem depende dele espera, e troca pelo definitivo depois.
    * ouvir(fn) avisa a cada mudança e devolve como parar. pendentes() → { faltam, erros: [{ id, erro }] }. enviar() → Promise.
    */
   K.fila = function (nome) {
     if (filas[nome]) return filas[nome];
     var CHAVE = 'khn.fila.' + MARCA.id + '.' + nome, memoria = null, cabe = true, enviando = null, parada = false, saindo = '', espera = null, ouvintes = [], retornos = {};
-    function ler() { if (memoria) return memoria; try { memoria = JSON.parse(localStorage.getItem(CHAVE)) || []; } catch (e) { memoria = []; } return memoria; }
+    function ler() { if (memoria) return memoria; try { memoria = JSON.parse(localStorage.getItem(CHAVE)); } catch (e) { memoria = null; } if (!memoria) memoria = K.aparelho && K.aparelho.sobra(CHAVE) || []; return memoria; }
     function guardar(l) {
       memoria = l;
-      try { if (l.length) localStorage.setItem(CHAVE, JSON.stringify(l)); else localStorage.removeItem(CHAVE); cabe = true; } catch (e) { cabe = false; }
-      ouvintes.forEach(function (fn) { fn(); });
+      var texto = l.length ? JSON.stringify(l) : '';
+      try { if (texto) localStorage.setItem(CHAVE, texto); else localStorage.removeItem(CHAVE); cabe = true; if (K.aparelho) K.aparelho.guardarSobra(CHAVE, null); } catch (e) { // muitas fotos: o espaço comum acabou e a fila vai para o banco do aparelho
+        cabe = false; try { localStorage.removeItem(CHAVE); } catch (e2) { /* segue */ }
+        if (K.aparelho) K.aparelho.guardarSobra(CHAVE, l).then(function (sim) { cabe = sim; avisar(); });
+      }
+      avisar();
     }
+    function avisar() { ouvintes.forEach(function (fn) { fn(); }); if (K.aparelho) K.aparelho.mudou(); }
     function eu() { return (K.usuario() || {}).email || ''; }
     function minhas() { return ler().filter(function (x) { return x.de === eu(); }); } // aparelho dividido: cada um envia só o seu
     function tirar(id) { guardar(ler().filter(function (x) { return x.id !== id; })); delete retornos[id]; }
+    /** Usa um registro provisório cuja criação ainda não subiu? */
+    function esperaOutro(y) { var t = JSON.stringify(y.dados); return /NOVO-/.test(t) && minhas().some(function (o) { return o.novo && o.id !== y.id && t.indexOf(o.novo) >= 0; }); }
     function agendar(ms) { clearTimeout(espera); espera = setTimeout(f.enviar, ms); }
     var f = {
       por: function (rota, dados, op) {
@@ -1180,32 +1227,40 @@ window.KHN = (function () {
         var l = ler().slice(), i = op.junta ? l.findIndex(function (x) { return x.junta === op.junta && x.de === eu() && x.id !== saindo && !x.erro; }) : -1, id = crypto.randomUUID ? crypto.randomUUID() : Date.now() + '-' + Math.random().toString(36).slice(2, 12);
         if (i >= 0) { l[i] = { id: id, de: eu(), rota: rota, dados: op.unir ? op.unir(l[i].dados, dados) : dados, junta: op.junta }; } else l.push({ id: id, de: eu(), rota: rota, dados: dados, junta: op.junta || '' });
         if (op.aoEnviar) retornos[id] = op.aoEnviar;
+        if (op.campos) l.forEach(function (x) { if (x.id === id) Object.assign(x, op.campos, op.campos.id ? {} : { id: id }); });
         guardar(l); agendar(op.junta ? 900 : 0);
       },
       pendentes: function () { var m = minhas(); return { faltam: m.filter(function (x) { return !x.erro; }).length, erros: m.filter(function (x) { return x.erro; }), soNaMemoria: !cabe, parada: parada || navigator.onLine === false }; },
+      todos: function () { return minhas(); },
+      saindo: function () { return saindo; },
+      mudar: function (id, campos) { guardar(ler().map(function (x) { return x.id === id ? Object.assign({}, x, campos) : x; })); agendar(0); },
       itens: function () { return minhas().filter(function (x) { return !x.erro; }); },
       descartar: tirar,
       ouvir: function (fn) { ouvintes.push(fn); return function () { ouvintes = ouvintes.filter(function (x) { return x !== fn; }); }; },
       enviar: function () {
         if (enviando) return enviando;
+        if (K.aparelho && K.aparelho.semLogin()) { parada = true; avisar(); return Promise.resolve(); } // aberto sem internet: sobe depois de entrar
         clearTimeout(espera);
         function proxima() {
-          var x = eu() && minhas().find(function (y) { return !y.erro; });
+          var x = eu() && minhas().find(function (y) { return !y.erro && !esperaOutro(y); });
           if (!x) return Promise.resolve();
           saindo = x.id;
-          return K.api(x.rota, x.dados, x.id).then(function (r) { parada = false; var fn = retornos[x.id]; tirar(x.id); if (fn) fn(r); return proxima(); }, function (e) {
-            if (['REDE', 'LOGIN', 'OCUPADO', 'INTERNO', 'INDISPONIVEL'].indexOf(e.codigo) >= 0 || /processado/.test(e.message)) { parada = true; ouvintes.forEach(function (fn) { fn(); }); agendar(15000); return; }
-            guardar(ler().map(function (y) { return y.id === x.id ? Object.assign({}, y, { erro: e.message }) : y; })); return proxima();
+          return K.api(x.rota, x.dados, x.id, x.extra).then(function (r) { parada = false; if (x.novo && r && r.id && K.aparelho) K.aparelho.nasceu(x.novo, r.id); var fn = retornos[x.id]; tirar(x.id); if (fn) fn(r); return proxima(); }, function (e) {
+            if (['REDE', 'LOGIN', 'OCUPADO', 'INTERNO', 'INDISPONIVEL'].indexOf(e.codigo) >= 0 || /processado/.test(e.message)) { parada = true; if (e.codigo === 'REDE') guardar(ler().map(function (y) { return y.id === x.id ? Object.assign({}, y, { tentado: true }) : y; })); avisar(); agendar(15000); return; }
+            guardar(ler().map(function (y) { return y.id === x.id ? Object.assign({}, y, { erro: e.message, versao: !!(e.detalhes && e.detalhes.versao) }) : y; })); return proxima();
           });
         }
-        enviando = proxima().then(function () { saindo = ''; enviando = null; ouvintes.forEach(function (fn) { fn(); }); });
+        enviando = proxima().then(function () { saindo = ''; enviando = null; avisar(); });
         return enviando;
       }
     };
     addEventListener('online', function () { f.enviar(); });
     addEventListener('beforeunload', function (ev) { if (!cabe && minhas().length) ev.preventDefault(); });
-    filas[nome] = f; return f;
+    filas[nome] = f; if (K.aparelho) K.aparelho.pronto.then(function () { if (!(memoria || []).length) { memoria = null; avisar(); } }); return f;
   };
+
+  /** Filas em uso nesta página. */
+  K.filas = function () { return Object.keys(filas).map(function (n) { return filas[n]; }); };
 
   /** Faixa que diz se tudo já foi enviado. */
   K.faixaFila = function (fila) {
@@ -1333,7 +1388,7 @@ window.KHN = (function () {
     var uso = adm ? K.api('sistema.uso') : null; if (uso) uso.catch(function () { /* a falha aparece no lugar dela */ });
     K.carregar(area, function () { return K.api('sistema.sobre').then(function (r) { ms = Date.now() - inicio; return r; }); }, function (s) {
       var lugar = el('div', { class: 'pilha-larga' }); lugar.dataset.visita = area.dataset.visita;
-      if (adm) K.carregar(lugar, function () { var p = uso || K.api('sistema.uso'); uso = null; return p; }, function (u) { return el('div', { class: 'pilha-larga' }, secao('Capacidade', capacidade(u)), secao('Funcionamento', situacao(u, ms))); }, { memoria: false });
+      if (adm) K.carregar(lugar, function () { var p = uso || K.api('sistema.uso'); uso = null; return p; }, function (u) { return el('div', { class: 'pilha-larga' }, secao('Capacidade', capacidade(u)), secao('Funcionamento', situacao(u, ms))); }, { memoria: false, reserva: true });
       return el('div', { class: 'pilha-larga sobre' },
         el('div', { class: 'quadro painel' }, ficha([['Sistema', s.sistema], ['Versão', s.base + (s.atualizadoEm ? ', instalada em ' + quando(s.atualizadoEm) : '')], ['Ramo', s.ramo], ['Desenvolvido por', sup.nome || 'KHN Soluções'],
           ['Suporte', sup.whatsapp || sup.email ? [sup.whatsapp ? K.formato.telefone(sup.whatsapp) : null, sup.whatsapp && sup.email ? ', ' : null, sup.email || null] : null]])),
@@ -1346,10 +1401,10 @@ window.KHN = (function () {
           ['Anexos', 'PDF, JPG e PNG, até ' + s.limiteArquivo / 1048576 + ' MB cada.'],
           ['Histórico', 'Cada gravação registra quem fez, o quê e quando.'],
           ['Aparelhos', 'Computador, tablet e celular, pelo navegador atualizado. Não precisa instalar.'],
-          ['Internet', 'Necessária para usar o sistema.' + (s.recursos.some(function (r) { return /^(Checklist|Visitas)/.test(r.titulo); }) ? ' Checklists e visitas já abertos continuam sem ela e enviam depois.' : '')]
+          ['Internet', 'Necessária no primeiro acesso e para gravar no financeiro, no estoque e nas reservas. Quem tem a liberação prepara o aparelho em Minha conta e usa o resto sem ela por até 24 horas.']
         ])))
       );
-    }, { memoria: false });
+    }, { memoria: false, reserva: true });
   };
 })();
 ;

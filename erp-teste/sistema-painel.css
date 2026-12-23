@@ -199,6 +199,9 @@ form.duas > :not(.meia) { grid-column: 1 / -1; }
 .abas button[aria-pressed="true"] { background: var(--selecao); border-color: var(--acento); font-weight: 650; }
 .novidade { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem .75rem; margin-bottom: 1rem; }
 .conferindo { position: fixed; z-index: 50; right: 1.25rem; bottom: 1.25rem; padding: .375rem .75rem; border-radius: 1rem; background: var(--relevo); color: var(--texto); font-size: .875rem; box-shadow: var(--sombra); pointer-events: none; }
+.selo-rede { position: fixed; z-index: 45; right: 1.25rem; bottom: 3.75rem; padding: .5rem .875rem; border: 1px solid var(--linha); border-radius: 1.25rem; background: var(--relevo); color: var(--texto); font: inherit; font-size: .875rem; font-weight: 600; box-shadow: var(--sombra); cursor: pointer; }
+.selo-rede.alerta { background: var(--alerta-fundo); color: var(--alerta); } .selo-rede.erro { background: var(--erro-fundo); color: var(--erro); }
+.espera-envio { margin-left: .5rem; white-space: nowrap; } .sem-rede { border-top: 1px solid var(--linha); padding-top: 1.25rem; } .sem-rede h2 { font-size: 1.125rem; } .envios { max-height: 50vh; overflow: auto; }
 .recado.neutro { background: var(--relevo); color: var(--texto); margin-bottom: 1rem; }
 .lado, .etiquetas { display: inline-flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: .25rem .75rem; }
 tbody .etiquetas { justify-content: flex-start; }
@@ -244,6 +247,7 @@ dialog::backdrop { background: rgb(12 17 25 / .5); }
   .barra span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .barra [aria-current] { color: var(--acento); font-weight: 650; }
   .avisos { bottom: calc(var(--barra) + 1rem + env(safe-area-inset-bottom)); }
+  .selo-rede { inset: auto auto calc(var(--barra) + .75rem + env(safe-area-inset-bottom)) .75rem; }
   .conferindo { inset: calc(.75rem + env(safe-area-inset-top)) .75rem auto auto; }
   .entrada { font-size: 1rem; }
   dialog:not(.entrar), dialog.larga { margin: auto 0 0; width: 100vw; max-width: 100vw; max-height: 92dvh; border-radius: 1rem 1rem 0 0; }
@@ -278,7 +282,7 @@ dialog::backdrop { background: rgb(12 17 25 / .5); }
 .copiavel { padding: .75rem 1rem; border-radius: .625rem; background: var(--relevo); white-space: pre-wrap; overflow-wrap: anywhere; font-size: .9375rem; }
 .impressao { display: none; }
 @media print { .imprimindo body { background: #fff; color: #000; } .imprimindo body > *:not(.impressao) { display: none !important; } .imprimindo .impressao { display: block; } }
-@media print { .menu, .barra, .avisos, .filtro, .topo .botao { display: none !important; } .conteudo { margin: 0; padding: 0; } }
+@media print { .menu, .barra, .avisos, .selo-rede, .conferindo, .filtro, .topo .botao { display: none !important; } .conteudo { margin: 0; padding: 0; } }
 
 /* Páginas de texto */
 .texto { max-width: 46rem; margin: 0 auto; padding: 2.5rem 1.25rem 4rem; display: grid; gap: 1rem; }

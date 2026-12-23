@@ -153,6 +153,8 @@ window.KHN = (function () {
   function recuperar(chave) { try { return JSON.parse(sessionStorage.getItem(chave)); } catch (e) { return null; } }
 
   /* ---------- Servidor ---------- */
+  /** Promise que desiste depois de ms, como se a rede tivesse faltado. */
+  function comPrazo(p, ms) { return new Promise(function (sim, nao) { var t = setTimeout(function () { nao(falha('REDE', SEM_REDE)); }, ms); p.then(sim, nao).finally(function () { clearTimeout(t); }); }); }
   function falha(codigo, mensagem) { var e = new Error(mensagem); e.codigo = codigo; return e; }
   var SEM_REDE = 'Sem resposta do servidor. Confira a internet e tente novamente.';
 
@@ -160,7 +162,7 @@ window.KHN = (function () {
     var c = new AbortController(), t = setTimeout(function () { c.abort(); }, 45000);
     return fetch(url, Object.assign({ signal: c.signal }, opcoes)).then(function (r) {
       return r.json().then(function (j) { return { status: r.status, corpo: j }; });
-    }).catch(function () { throw falha('REDE', SEM_REDE); }).finally(function () { clearTimeout(t); });
+    }).catch(function () { throw falha('REDE', navigator.onLine === false ? 'Sem internet. Tente de novo quando a rede voltar.' : SEM_REDE); }).finally(function () { clearTimeout(t); });
   }
   function enviar(corpo) {
     if (CFG.enviar) return CFG.enviar(corpo);
@@ -171,7 +173,7 @@ window.KHN = (function () {
   function resultado(r) {
     if (r && r.ok) return r.dados;
     var e = r && r.erro || {};
-    throw falha(e.codigo || 'INTERNO', e.mensagem || 'Não foi possível concluir a operação.');
+    var f = falha(e.codigo || 'INTERNO', e.mensagem || 'Não foi possível concluir a operação.'); f.detalhes = e.detalhes || null; throw f;
   }
 
   /* ---------- Memória de leituras ---------- */
@@ -184,13 +186,17 @@ window.KHN = (function () {
    */
   var LEMBRAR_MS = 30 * 60000, FRESCO_MS = 10000, LEMBRAR_TAMANHO = 8e6;
   var lidas = {}, escritas = 0, leitura = null, adiantadas = {}, repor = [], reposicao = null;
-  function chaveDe(acao, dados) { return acao + ' ' + JSON.stringify(dados || {}); }
+  /** A ordem dos campos não importa; campo sem valor é como não enviado. */
+  function chaveDe(acao, dados) { var d = dados || {}, r = {}; Object.keys(d).sort().forEach(function (k) { if (d[k] !== undefined) r[k] = d[k]; }); return acao + ' ' + JSON.stringify(r); }
+  /** Preenchido por semrede.js: o que guarda no aparelho e responde sem internet. */
+  var ao = { lembrou: null, gravou: null, contato: null, sobrepor: null, trocarIds: null, reserva: null, limite: null };
   function lembrada(k) { var m = lidas[k]; return m && !m.velha && Date.now() - m.quando < LEMBRAR_MS && m.dia === hoje() ? m : null; }
   function lembrar(k, r, antes, inicio) {
     if (!r || !r.ok || !r.lidas || !r.lidas.length || antes !== escritas) return;
-    lidas[k] = { texto: JSON.stringify(r.dados), tabelas: r.lidas, quando: inicio, dia: hoje(), vista: !!(lidas[k] && lidas[k].vista) };
+    lidas[k] = { texto: JSON.stringify(r.dados), tabelas: r.lidas, quando: inicio, dia: hoje(), vista: !!(lidas[k] && lidas[k].vista), levar: !!(lidas[k] && lidas[k].levar) };
+    if (ao.lembrou) ao.lembrou(k);
     var ks = Object.keys(lidas).sort(function (a, b) { return lidas[b].quando - lidas[a].quando; }), soma = 0;
-    ks.forEach(function (x) { soma += lidas[x].texto.length; if (soma > LEMBRAR_TAMANHO) delete lidas[x]; });
+    ks.forEach(function (x) { soma += lidas[x].texto.length; if (soma > (ao.limite && ao.limite() || LEMBRAR_TAMANHO)) delete lidas[x]; });
   }
   /** Sem lista de tabelas, não se sabe o que mudou: nenhuma vale mais como atual. */
   function esquecer(tabelas) {
@@ -223,8 +229,9 @@ window.KHN = (function () {
   /** Sem resposta, vale a última leitura desta página, mesmo velha: a tela diz de que hora ela é. Com reserva à mão, não espera 45 segundos. */
   function comReserva(c, k, pedido) {
     if (!lidas[k] || c.espera === 'sempre') return pedido;
-    return new Promise(function (sim, nao) { var t = setTimeout(function () { nao(falha('REDE', SEM_REDE)); }, 12000); pedido.then(sim, nao).finally(function () { clearTimeout(t); }); }).catch(function (e) {
+    return comPrazo(pedido, 12000).catch(function (e) {
       if (e.codigo !== 'REDE' || !lidas[k]) throw e;
+      if (ao.reserva) ao.reserva(); // passado o prazo, o que está no aparelho não serve mais
       c.semRede = Math.min(c.semRede || Infinity, lidas[k].quando);
       return JSON.parse(lidas[k].texto);
     });
@@ -247,15 +254,31 @@ window.KHN = (function () {
     return Promise.all(c.conferir.map(function (x) { return uma(x, 3); })).then(function (l) { return l.indexOf(true) >= 0; });
   }
 
-  function api(acao, dados, idPedido) { return leitura && !idPedido ? lerLembrando(leitura, acao, dados) : chamar(acao, dados, idPedido); }
+  /** extra (só em gravação): { guardado, lidoEm }. O que espera envio no aparelho aparece por cima da resposta do servidor. */
+  function api(acao, dados, idPedido, extra) {
+    if (idPedido) return chamar(acao, dados, idPedido, null, extra);
+    if (ao.trocarIds) dados = ao.trocarIds(dados);
+    var novo = ao.sobrepor && dados && /^NOVO-/.test(dados.id || '') ? ao.sobrepor(acao, dados) : undefined;
+    if (novo !== undefined) return Promise.resolve(novo);
+    return (leitura ? lerLembrando(leitura, acao, dados) : lerSolta(acao, dados)).then(function (r) { if (!ao.sobrepor) return r; var s = ao.sobrepor(acao, dados || {}, r); return s === undefined ? r : s; });
+  }
+  /** Leitura fora de carregar(), como as opções de um formulário. Sem rede, vale a que o aparelho levou. */
+  function lerSolta(acao, dados) {
+    var k = chaveDe(acao, dados), m = lidas[k];
+    if (!m || !m.levar) return chamar(acao, dados);
+    return chamar(acao, dados, null, k).catch(function (e) { if (e.codigo !== 'REDE' || !lidas[k]) throw e; if (ao.reserva) ao.reserva(); return JSON.parse(lidas[k].texto); });
+  }
 
   /** Sessão vencida abre o login por cima da tela e depois repete a chamada: nada do que foi digitado se perde. */
-  function chamar(acao, dados, idPedido, guardarComo) {
+  function chamar(acao, dados, idPedido, guardarComo, extra) {
+    // Aberto sem internet e ainda sem login: a pessoa escolhe quando entrar, sem janela no meio do que está fazendo.
+    if (ao.semLogin && ao.semLogin() && usuario) return Promise.reject(falha('REDE', navigator.onLine === false ? 'Sem internet. Tente de novo quando a rede voltar.' : 'Entre de novo para falar com o servidor.'));
     function tentar() {
       var antes, inicio;
-      return sessao.token().then(function (t) { antes = escritas; inicio = Date.now(); return enviar({ acao: acao, dados: dados || {}, token: t, idPedido: idPedido }); }).then(function (r) {
+      return sessao.token().then(function (t) { antes = escritas; inicio = Date.now(); return enviar(Object.assign({ acao: acao, dados: (idPedido && ao.trocarIds ? ao.trocarIds(dados) : dados) || {}, token: t, idPedido: idPedido }, extra)); }).then(function (r) {
+        if (r && r.ok && ao.contato) ao.contato();
         if (guardarComo) lembrar(guardarComo, r, antes, inicio);
-        if (idPedido) { escritas++; if (r && r.ok) esquecer(r.gravadas); else if (!r || !r.erro || r.erro.codigo === 'INTERNO') esquecer(); }
+        if (idPedido) { escritas++; if (r && r.ok) esquecer(r.gravadas); else if (!r || !r.erro || r.erro.codigo === 'INTERNO') esquecer(); if (ao.gravou) ao.gravou(); }
         return resultado(r);
       }, function (e) { if (idPedido) { escritas++; esquecer(); } throw e; }); // sem resposta, a gravação pode ter acontecido
     }
@@ -278,7 +301,7 @@ window.KHN = (function () {
   /* ---------- Login ---------- */
   var sessao = (function () {
     var atual = recuperar('khn.sessao'), pendente = null, renovando = null;
-    function definir(s) { atual = s; guardar('khn.sessao', s); }
+    function definir(s) { atual = s; guardar('khn.sessao', s); if (s && usuario && ao.entrou) setTimeout(ao.entrou); }
     function firebase(caminho, corpo) {
       return buscarJson(caminho + encodeURIComponent(info.login.apiKey), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(corpo) });
     }
@@ -373,8 +396,9 @@ window.KHN = (function () {
             .then(function (u) { if (u.email !== antes.email) location.reload(); });
         });
       },
-      sair: function () { definir(null); if (window.google && google.accounts) google.accounts.id.disableAutoSelect(); mudarEndereco('', true); location.reload(); }
+      sair: function () { if (ao.sair) ao.sair().then(function (sim) { if (sim) sairJa(); }); else sairJa(); }
     };
+    function sairJa() { definir(null); if (window.google && google.accounts) google.accounts.id.disableAutoSelect(); mudarEndereco('', true); location.reload(); }
   })();
 
   function linkPrivacidade() { return CFG.enviar ? null : el('a', { class: 'link', href: (document.documentElement.dataset.raiz || '') + 'privacidade.html', target: '_blank', rel: 'noopener' }, 'Privacidade'); }
@@ -545,8 +569,10 @@ window.KHN = (function () {
     var gravar = gravador(op.rota), j;
     var f = formulario(op.campos, { valores: op.valores, acao: op.acao, extra: (op.extra || []).map(function (x) { return botao(x.texto, function (ev) { x.acao(function () { j.fechar(); }, ev.currentTarget); }, x.classe); }),
       enviar: function (d) {
-        return Promise.resolve(op.preparar ? op.preparar(d) : Object.assign(op.valores && op.valores.id ? { id: op.valores.id } : {}, d)).then(gravar).then(function (r) {
-          j.fechar(); aviso(op.feito || 'Alterações salvas.'); return op.aoSalvar && op.aoSalvar(r);
+        return Promise.resolve(op.preparar ? op.preparar(d) : Object.assign(op.valores && op.valores.id ? { id: op.valores.id } : {}, d)).then(function (x) {
+          return ao.podeGuardar && ao.podeGuardar(op.rota) ? ao.guardar(op.rota, x, op.registro || op.valores) : gravar(x); // op.registro: o que foi aberto para alterar, quando valores é outra coisa
+        }).then(function (r) {
+          j.fechar(); aviso(r && r.pendente ? 'Guardado no aparelho. Vai sozinho quando houver internet.' : op.feito || 'Alterações salvas.'); return op.aoSalvar && op.aoSalvar(r);
         });
       } });
     j = janela(op.titulo, op.antes ? [op.antes, f] : f, { larga: op.larga, podeFechar: function () { return f.alterado() ? confirmar('Descartar o que foi digitado?', 'As alterações ainda não foram salvas.', 'Descartar', true) : true; } });
@@ -576,7 +602,7 @@ window.KHN = (function () {
         return el('tr', {}, op.colunas.map(function (c, n) {
           var v = c.valor(item), branco = v === '' || v === null || v === undefined;
           return el('td', { 'data-rotulo': c.rotulo, class: (c.numero ? 'numero ' : '') + (c.curto ? 'curto ' : '') + (branco ? 'em-branco' : '') },
-            n === 0 && op.aoAbrir ? el('button', { type: 'button', class: 'abrir', 'data-id': item.id, onclick: function () { op.aoAbrir(item); } }, v) : v);
+            n === 0 && op.aoAbrir ? el('button', { type: 'button', class: 'abrir', 'data-id': item.id, onclick: function () { op.aoAbrir(item); } }, v) : v, n === 0 && item.pendente ? el('span', { class: 'etiqueta ' + (item.pendente === 'erro' ? 'erro' : 'alerta') + ' espera-envio' }, item.pendente === 'erro' ? 'Não aceito' : 'Aguardando envio') : null);
         }));
       }));
       if (!achados.length) corpo.replaceChildren(el('tr', {}, el('td', { colspan: op.colunas.length, class: 'vago' }, 'Nada encontrado para "' + termo + '".')));
@@ -616,10 +642,11 @@ window.KHN = (function () {
         if (c.semRede) semConferir(c.semRede, n); else if (c.conferir.length) confirmarLeitura(c, n);
       }).catch(function (e) { if (vale(n)) erro(e); });
     }
-    function faixa(texto, acao) { lugar.prepend(el('div', { class: 'recado alerta novidade', role: 'status' }, el('span', {}, texto), botao(acao, ir, 'liso'))); }
+    function faixa(texto, acao, fazer) { lugar.prepend(el('div', { class: 'recado alerta novidade', role: 'status' }, el('span', {}, texto), botao(acao, fazer || ir, 'liso'))); }
     function semConferir(quando, n) {
       var d = new Date(quando), dia = d.toLocaleDateString('sv-SE', { timeZone: MARCA.fuso });
-      faixa('Não deu para conferir com o servidor. Estes dados são ' + (dia === hoje() ? '' : 'de ' + formato.data(dia) + ', ') + 'das ' + d.toLocaleTimeString('pt-BR', { timeZone: MARCA.fuso, hour: '2-digit', minute: '2-digit' }) + '.', 'Tentar de novo');
+      var entrar = ao.semLogin && ao.semLogin() && navigator.onLine !== false;
+      faixa((navigator.onLine === false ? 'Sem internet.' : entrar ? 'Entre de novo para atualizar.' : 'Não deu para conferir com o servidor.') + ' Estes dados são ' + (dia === hoje() ? '' : 'de ' + formato.data(dia) + ', ') + 'das ' + d.toLocaleTimeString('pt-BR', { timeZone: MARCA.fuso, hour: '2-digit', minute: '2-digit' }) + '.', entrar ? 'Entrar' : 'Tentar de novo', entrar ? function () { KHN.entrarDeNovo(); } : ir);
       addEventListener('online', function () { if (vale(n) && lugar.isConnected && !mexeu) ir(); }, { once: true });
     }
     /** Troca sozinha só o que a pessoa ainda não tocou; depois disso avisa e deixa a escolha com ela. */
@@ -823,10 +850,10 @@ window.KHN = (function () {
         { nome: 'nome', rotulo: 'Nome', obrigatorio: true, limite: 120 },
         { nome: 'email', rotulo: 'E-mail', tipo: 'email', obrigatorio: true, ajuda: info.login.tipo === 'google' ? 'O mesmo e-mail da conta Google da pessoa.' : 'O mesmo e-mail cadastrado no login.' },
         { nome: 'perfil', rotulo: 'Perfil', obrigatorio: true, opcoes: opcoes.perfis.map(function (p) { return { valor: p, rotulo: nomePerfil(p) }; }) },
-        { nome: 'ativo', rotulo: 'Pode entrar no sistema', tipo: 'booleano' }].concat(u && u.proprietario || !opcoes.modulos.length ? [] : [{ tipo: 'titulo', rotulo: 'Permissão em cada recurso', ajuda: 'Vale para quem não é administrador. Sem escolha, segue o perfil.' }], u && u.proprietario ? [] : opcoes.modulos.map(function (m) {
+        { nome: 'ativo', rotulo: 'Pode entrar no sistema', tipo: 'booleano' }, { nome: 'semInternet', rotulo: 'Pode usar sem internet', tipo: 'booleano', ajuda: 'O que a pessoa pode ver fica gravado no aparelho dela, por até 24 horas sem conexão.' }].concat(u && u.proprietario || !opcoes.modulos.length ? [] : [{ tipo: 'titulo', rotulo: 'Permissão em cada recurso', ajuda: 'Vale para quem não é administrador. Sem escolha, segue o perfil.' }], u && u.proprietario ? [] : opcoes.modulos.map(function (m) {
           return { nome: 'm-' + m.nome, rotulo: termo(m.titulo), meia: true, obrigatorio: true, opcoes: [{ valor: 'PERFIL', rotulo: m.restrito ? 'Sem acesso (padrão)' : 'Conforme o perfil' }].concat(m.restrito ? [] : [{ valor: 'NADA', rotulo: 'Sem acesso' }], [{ valor: 'VER', rotulo: 'Só ver' }, { valor: 'EDITAR', rotulo: 'Ver e alterar' }, { valor: 'TUDO', rotulo: 'Tudo, inclusive excluir e estornar' }]) };
         })), preparar: function (d) {
-          var r = u ? { id: u.id } : {}; ['nome', 'email', 'perfil', 'ativo'].forEach(function (k) { r[k] = d[k]; });
+          var r = u ? { id: u.id } : {}; ['nome', 'email', 'perfil', 'ativo', 'semInternet'].forEach(function (k) { r[k] = d[k]; });
           if (!(u && u.proprietario)) { // o que foi dado em um recurso hoje desligado continua valendo quando ele voltar
             r.permissoes = Object.assign({}, u && u.permissoes);
             opcoes.modulos.forEach(function (m) { var v = d['m-' + m.nome]; if (v === 'PERFIL') delete r.permissoes[m.nome]; else r.permissoes[m.nome] = v; });
@@ -954,10 +981,13 @@ window.KHN = (function () {
     escolha.value = tema;
     area.append(topo('Minha conta'), el('div', { class: 'quadro painel pilha' },
       el('dl', { class: 'fichas' }, el('dt', {}, 'Nome'), el('dd', {}, usuario.nome), el('dt', {}, 'E-mail'), el('dd', {}, usuario.email), el('dt', {}, 'Perfil'), el('dd', {}, nomePerfil(usuario.perfil))),
-      el('div', { class: 'campo' }, el('label', { for: 'tema' }, 'Aparência'), escolha),
+      el('div', { class: 'campo' }, el('label', { for: 'tema' }, 'Aparência'), escolha), KHN.aparelho ? KHN.aparelho.secao() : null,
       el('div', { class: 'acoes' }, el('span', { class: 'esquerda' }, linkPrivacidade()), botao('Sair', sessao.sair))));
   }
 
+  var levam = [];
+  /** O que o módulo leva para usar sem internet: listas(h) e, com elas em mãos, detalhes(h, ler) → [[rota, dados]]. */
+  function levar(m, listas, detalhes) { levam.push({ modulo: m, listas: listas, detalhes: detalhes }); }
   function modulo(m) {
     Object.assign(TABELAS, m.tabelas); Object.assign(ACOES, m.acoes); // acoes: nome no histórico das ações próprias do módulo
     m.telas.forEach(function (t) {
@@ -995,14 +1025,21 @@ window.KHN = (function () {
     var tela = telas.find(function (t) { return t.rota === rotaAtual(); }) || telas[0];
     var passe = sessao.valida(), adiantada = passe ? enviar({ acao: 'sessao.obter', dados: {}, token: passe }).then(resultado).catch(function () { return null; }) : Promise.resolve(null);
     if (passe && tela && tela.adiantar) { var a = adiantadas[chaveDe(tela.adiantar, {})] = emSilencio(tela.adiantar, {}); a.catch(function () { /* a tela busca ao abrir */ }); }
-    enviar({ acao: 'publico.info' }).then(resultado).then(function (i) {
+    var ap = KHN.aparelho, inicial = enviar({ acao: 'publico.info' }).then(resultado); inicial.catch(function () { /* tratada abaixo */ });
+    (ap ? ap.pronto : Promise.resolve()).then(function () { return ap && ap.podeAbrir() ? comPrazo(inicial, 8000) : inicial; }).then(function (i) {
       info = i;
       return sessao.existe() ? null : sessao.entrar();
     }).then(function () { return adiantada; }).then(function (u) { return u || api('sessao.obter'); }).then(function (u) {
-      usuario = u; montarEstrutura(); navegar();
+      if (ap) return ap.conferirPessoa(u, info).then(function () { return u; });
+      return u;
+    }).then(function (u) {
+      usuario = u; montarEstrutura(); navegar(); if (ap && ap.comecar()) return; // a carga completa já inclui o que as telas pedem
       setTimeout(function () { permitidas().forEach(function (t) { if (t.manter) t.manter(); }); }, 4000); // o que precisa funcionar sem internet
     }).catch(function (e) {
       if (!e.codigo) console.error(e);
+      if (e.codigo === 'REDE' && ap && ap.podeAbrir()) return ap.abrir().then(function (m) { document.querySelectorAll('dialog.entrar').forEach(function (d) { d.remove(); }); info = m.info; usuario = m.usuario; montarEstrutura(); navegar(); ap.comecar(); });
+      if (e.codigo === 'SEM_PERMISSAO' && ap) ap.esvaziar(true);
+      if (e.codigo === 'REDE' && ap && ap.vencido()) { ap.esvaziar(); e.message = 'Passaram 24 horas sem conexão. Por segurança, os dados saíram deste aparelho. Conecte-se à internet para entrar.'; }
       app.replaceChildren(el('div', { class: 'estado', style: 'padding-top:25vh' }, el('h1', {}, e.codigo === 'SEM_PERMISSAO' ? 'Acesso não liberado' : 'Não foi possível abrir o sistema'), el('p', {}, e.codigo ? e.message : 'Recarregue a página para tentar de novo.'),
         e.codigo === 'SEM_PERMISSAO' ? botao('Entrar com outra conta', sessao.sair, 'principal') : botao('Tentar novamente', function () { app.replaceChildren(el('p', { class: 'partida', role: 'status' }, 'Abrindo…')); partir(); }, 'principal')));
     });
@@ -1013,7 +1050,9 @@ window.KHN = (function () {
   document.addEventListener('DOMContentLoaded', iniciar);
 
   return { endereco: endereco, mudarEndereco: mudarEndereco, publica: publica, linkPublico: linkPublico, verPublico: verPublico, campoArquivo: campoArquivo, lerArquivo: lerArquivo, hoje: hoje, numero: numero, lerNumero: lerNumero, whatsapp: whatsapp, baixar: baixar, detalhe: detalhe, executar: executar, pedirMotivo: pedirMotivo, fichas: fichas, etiqueta: etiqueta, el: el, icone: icone, botao: botao, ocupar: ocupar, formato: formato, api: api, gravador: gravador, aviso: aviso, janela: janela, confirmar: confirmar,
-    formulario: formulario, editar: editar, lista: lista, registros: registros, topo: topo, carregar: carregar, manter: manter, manterVarias: manterVarias, recarregar: recarregar, modulo: modulo, ativo: ativo, pode: pode, ajuste: ajuste, termo: termo, irPainel: irPainel, parte: parte, partes: partes, marca: marca, botaoIcone: botaoIcone, linkPrivacidade: linkPrivacidade, faixaDemo: faixaDemo, nomeTabela: nomeTabela,
+    formulario: formulario, editar: editar, lista: lista, registros: registros, topo: topo, carregar: carregar, levar: levar, manter: manter, manterVarias: manterVarias, recarregar: recarregar, modulo: modulo, ativo: ativo, pode: pode, ajuste: ajuste, termo: termo, irPainel: irPainel, parte: parte, partes: partes, marca: marca, botaoIcone: botaoIcone, linkPrivacidade: linkPrivacidade, faixaDemo: faixaDemo, nomeTabela: nomeTabela,
+    interno: { ao: ao, levam: levam, sessao: sessao, enviar: enviar, resultado: resultado, falha: falha, comPrazo: comPrazo, chaveDe: chaveDe, escritas: function () { return escritas; }, lidas: function () { return lidas; }, trocarLidas: function (l) { lidas = l; },
+      modulosDoAparelho: function () { return info; }, demonstracao: !!CFG.enviar }, // só para semrede.js
     portal: function (abrir, m) { paginas.portal = abrir; portalModulo = m; }, paginaAtual: paginaAtual, usuario: function () { return usuario; }, info: function () { return info; } };
 })();
 ;
@@ -1159,20 +1198,28 @@ window.KHN = (function () {
   /**
    * Fila de gravações. Guarda no aparelho, envia na ordem e, sem internet, tenta de novo sozinha. Cada envio tem identificador: não duplica.
    * por(rota, dados, { junta, unir(antes, novo), aoEnviar(resposta) }): com junta, o que ainda não saiu com a mesma chave é unido em um envio só.
+   * novo: identificador provisório de um registro que ainda não existe no servidor; quem depende dele espera, e troca pelo definitivo depois.
    * ouvir(fn) avisa a cada mudança e devolve como parar. pendentes() → { faltam, erros: [{ id, erro }] }. enviar() → Promise.
    */
   K.fila = function (nome) {
     if (filas[nome]) return filas[nome];
     var CHAVE = 'khn.fila.' + MARCA.id + '.' + nome, memoria = null, cabe = true, enviando = null, parada = false, saindo = '', espera = null, ouvintes = [], retornos = {};
-    function ler() { if (memoria) return memoria; try { memoria = JSON.parse(localStorage.getItem(CHAVE)) || []; } catch (e) { memoria = []; } return memoria; }
+    function ler() { if (memoria) return memoria; try { memoria = JSON.parse(localStorage.getItem(CHAVE)); } catch (e) { memoria = null; } if (!memoria) memoria = K.aparelho && K.aparelho.sobra(CHAVE) || []; return memoria; }
     function guardar(l) {
       memoria = l;
-      try { if (l.length) localStorage.setItem(CHAVE, JSON.stringify(l)); else localStorage.removeItem(CHAVE); cabe = true; } catch (e) { cabe = false; }
-      ouvintes.forEach(function (fn) { fn(); });
+      var texto = l.length ? JSON.stringify(l) : '';
+      try { if (texto) localStorage.setItem(CHAVE, texto); else localStorage.removeItem(CHAVE); cabe = true; if (K.aparelho) K.aparelho.guardarSobra(CHAVE, null); } catch (e) { // muitas fotos: o espaço comum acabou e a fila vai para o banco do aparelho
+        cabe = false; try { localStorage.removeItem(CHAVE); } catch (e2) { /* segue */ }
+        if (K.aparelho) K.aparelho.guardarSobra(CHAVE, l).then(function (sim) { cabe = sim; avisar(); });
+      }
+      avisar();
     }
+    function avisar() { ouvintes.forEach(function (fn) { fn(); }); if (K.aparelho) K.aparelho.mudou(); }
     function eu() { return (K.usuario() || {}).email || ''; }
     function minhas() { return ler().filter(function (x) { return x.de === eu(); }); } // aparelho dividido: cada um envia só o seu
     function tirar(id) { guardar(ler().filter(function (x) { return x.id !== id; })); delete retornos[id]; }
+    /** Usa um registro provisório cuja criação ainda não subiu? */
+    function esperaOutro(y) { var t = JSON.stringify(y.dados); return /NOVO-/.test(t) && minhas().some(function (o) { return o.novo && o.id !== y.id && t.indexOf(o.novo) >= 0; }); }
     function agendar(ms) { clearTimeout(espera); espera = setTimeout(f.enviar, ms); }
     var f = {
       por: function (rota, dados, op) {
@@ -1180,32 +1227,40 @@ window.KHN = (function () {
         var l = ler().slice(), i = op.junta ? l.findIndex(function (x) { return x.junta === op.junta && x.de === eu() && x.id !== saindo && !x.erro; }) : -1, id = crypto.randomUUID ? crypto.randomUUID() : Date.now() + '-' + Math.random().toString(36).slice(2, 12);
         if (i >= 0) { l[i] = { id: id, de: eu(), rota: rota, dados: op.unir ? op.unir(l[i].dados, dados) : dados, junta: op.junta }; } else l.push({ id: id, de: eu(), rota: rota, dados: dados, junta: op.junta || '' });
         if (op.aoEnviar) retornos[id] = op.aoEnviar;
+        if (op.campos) l.forEach(function (x) { if (x.id === id) Object.assign(x, op.campos, op.campos.id ? {} : { id: id }); });
         guardar(l); agendar(op.junta ? 900 : 0);
       },
       pendentes: function () { var m = minhas(); return { faltam: m.filter(function (x) { return !x.erro; }).length, erros: m.filter(function (x) { return x.erro; }), soNaMemoria: !cabe, parada: parada || navigator.onLine === false }; },
+      todos: function () { return minhas(); },
+      saindo: function () { return saindo; },
+      mudar: function (id, campos) { guardar(ler().map(function (x) { return x.id === id ? Object.assign({}, x, campos) : x; })); agendar(0); },
       itens: function () { return minhas().filter(function (x) { return !x.erro; }); },
       descartar: tirar,
       ouvir: function (fn) { ouvintes.push(fn); return function () { ouvintes = ouvintes.filter(function (x) { return x !== fn; }); }; },
       enviar: function () {
         if (enviando) return enviando;
+        if (K.aparelho && K.aparelho.semLogin()) { parada = true; avisar(); return Promise.resolve(); } // aberto sem internet: sobe depois de entrar
         clearTimeout(espera);
         function proxima() {
-          var x = eu() && minhas().find(function (y) { return !y.erro; });
+          var x = eu() && minhas().find(function (y) { return !y.erro && !esperaOutro(y); });
           if (!x) return Promise.resolve();
           saindo = x.id;
-          return K.api(x.rota, x.dados, x.id).then(function (r) { parada = false; var fn = retornos[x.id]; tirar(x.id); if (fn) fn(r); return proxima(); }, function (e) {
-            if (['REDE', 'LOGIN', 'OCUPADO', 'INTERNO', 'INDISPONIVEL'].indexOf(e.codigo) >= 0 || /processado/.test(e.message)) { parada = true; ouvintes.forEach(function (fn) { fn(); }); agendar(15000); return; }
-            guardar(ler().map(function (y) { return y.id === x.id ? Object.assign({}, y, { erro: e.message }) : y; })); return proxima();
+          return K.api(x.rota, x.dados, x.id, x.extra).then(function (r) { parada = false; if (x.novo && r && r.id && K.aparelho) K.aparelho.nasceu(x.novo, r.id); var fn = retornos[x.id]; tirar(x.id); if (fn) fn(r); return proxima(); }, function (e) {
+            if (['REDE', 'LOGIN', 'OCUPADO', 'INTERNO', 'INDISPONIVEL'].indexOf(e.codigo) >= 0 || /processado/.test(e.message)) { parada = true; if (e.codigo === 'REDE') guardar(ler().map(function (y) { return y.id === x.id ? Object.assign({}, y, { tentado: true }) : y; })); avisar(); agendar(15000); return; }
+            guardar(ler().map(function (y) { return y.id === x.id ? Object.assign({}, y, { erro: e.message, versao: !!(e.detalhes && e.detalhes.versao) }) : y; })); return proxima();
           });
         }
-        enviando = proxima().then(function () { saindo = ''; enviando = null; ouvintes.forEach(function (fn) { fn(); }); });
+        enviando = proxima().then(function () { saindo = ''; enviando = null; avisar(); });
         return enviando;
       }
     };
     addEventListener('online', function () { f.enviar(); });
     addEventListener('beforeunload', function (ev) { if (!cabe && minhas().length) ev.preventDefault(); });
-    filas[nome] = f; return f;
+    filas[nome] = f; if (K.aparelho) K.aparelho.pronto.then(function () { if (!(memoria || []).length) { memoria = null; avisar(); } }); return f;
   };
+
+  /** Filas em uso nesta página. */
+  K.filas = function () { return Object.keys(filas).map(function (n) { return filas[n]; }); };
 
   /** Faixa que diz se tudo já foi enviado. */
   K.faixaFila = function (fila) {
@@ -1281,6 +1336,290 @@ window.KHN = (function () {
   K.momento = function () { return new Date().toLocaleString('sv-SE', { timeZone: MARCA.fuso }).replace(' ', 'T'); };
 })();
 ;
+/* semrede.js */
+/* semrede.js — KHN Base. Uso sem internet neste aparelho: leva as consultas da pessoa, abre do zero e guarda cadastros simples até a rede voltar. */
+(function () {
+  'use strict';
+  /**
+   * - Só para quem tem a liberação no cadastro de usuário, e só depois de a pessoa preparar o aparelho.
+   * - Passadas 24 horas sem falar com o servidor, os dados saem do aparelho. Sair do sistema também apaga.
+   * - Gravam sem internet: o que os módulos declaram em K.guardaSemRede, vendas e trabalho em campo. O resto só consulta.
+   */
+  var K = KHN, I = K.interno, ao = I.ao, el = K.el, HORA = 3600000, PRAZO = 24 * HORA, BANCO = 'khn.' + MARCA.id, AGORA_NAO = 'khn.semrede.nao.' + MARCA.id;
+  var banco = null, meta = {}, sobras = {}, andamento = null, progresso = null, falhaCarga = '', contas = [], avisados = [], abertoSemRede = false, sincronia = null, regras = {}, NOVO = /^NOVO-/;
+
+  /* ---------- Banco do aparelho ---------- */
+  function abrirBanco() {
+    return new Promise(function (sim, nao) {
+      if (!window.indexedDB || I.demonstracao) return nao(new Error('sem banco'));
+      var p = indexedDB.open(BANCO, 1);
+      p.onupgradeneeded = function () { p.result.createObjectStore('leituras'); p.result.createObjectStore('meta'); };
+      p.onsuccess = function () { banco = p.result; banco.onversionchange = function () { banco.close(); }; sim(); };
+      p.onerror = p.onblocked = function () { nao(p.error || new Error('banco ocupado')); };
+    });
+  }
+  /** fn(depósito) faz os pedidos; devolve o resultado do último, depois de tudo gravado. */
+  function operar(nome, modo, fn) {
+    return new Promise(function (sim, nao) {
+      if (!banco) return nao(new Error('sem banco'));
+      var t = banco.transaction(nome, modo), r = fn(t.objectStore(nome));
+      t.oncomplete = function () { sim(r && r.result); }; t.onerror = t.onabort = function () { nao(t.error || new Error('banco')); };
+    });
+  }
+  function quieto() { /* o aparelho pode estar sem espaço: o sistema continua com internet */ }
+  function gravarMeta() { return operar('meta', 'readwrite', function (d) { return d.put(meta, 'meta'); }).catch(quieto); }
+  var pronto = I.comPrazo(abrirBanco().then(function () {
+    return operar('meta', 'readonly', function (d) { return d.get('meta'); });
+  }).then(function (m) { meta = m || {}; return Promise.all(['chaves', 'valores'].map(function (q) { return operar('meta', 'readonly', function (d) { return q === 'chaves' ? d.getAllKeys() : d.getAll(); }); })); })
+    .then(function (r) { r[0].forEach(function (k, i) { if (/^fila:/.test(k)) sobras[k.slice(5)] = r[1][i]; }); }), 3000).catch(function () { banco = null; });
+
+  function minha() { var u = K.usuario(); return !u || u.email === meta.email; }
+  function ligado() { return !!banco && !!meta.ligado && minha(); }
+  function vencido() { return !!meta.ligado && !(Date.now() - meta.contato < PRAZO && Date.now() > meta.contato - HORA); } // relógio atrasado de propósito também vence
+  function podeAbrir() { return !!banco && !!meta.ligado && !!meta.info && !!meta.usuario && !vencido(); }
+  function semLogin() { return abertoSemRede && !I.sessao.valida(); }
+  ao.semLogin = semLogin;
+
+  /* ---------- O que já está guardado ---------- */
+  function carregarLidas() {
+    var r = {};
+    return Promise.all([operar('leituras', 'readonly', function (d) { return d.getAllKeys(); }), operar('leituras', 'readonly', function (d) { return d.getAll(); })]).then(function (x) {
+      x[0].forEach(function (k, i) { r[k] = Object.assign({}, x[1][i], { velha: true, levar: true, vista: false }); });
+      var atuais = I.lidas(); Object.keys(atuais).forEach(function (k) { if (r[k]) { atuais[k].levar = true; atuais[k].h = atuais[k].h || ''; } r[k] = atuais[k]; });
+      I.trocarLidas(r);
+    });
+  }
+  function guardarLidas(ks) {
+    if (!ks.length || !ligado()) return Promise.resolve();
+    return operar('leituras', 'readwrite', function (d) { ks.forEach(function (k) { var m = I.lidas()[k]; if (m) d.put({ texto: m.texto, tabelas: m.tabelas, quando: m.quando, dia: m.dia, h: m.h || '' }, k); else d.delete(k); }); }).catch(function () { falhaCarga = 'O aparelho está sem espaço para guardar tudo.'; });
+  }
+  ao.lembrou = function (k) { if (ligado() && I.lidas()[k].levar) guardarLidas([k]); };
+  ao.limite = function () { return ligado() ? 8e7 : 0; };
+  ao.contato = function () { if (!ligado()) return; var antes = meta.contato; meta.contato = Date.now(); if (meta.contato - antes > 60000 || meta.contato < antes) gravarMeta(); };
+  ao.gravou = function () { if (ligado()) agendar(30000); };
+  ao.reserva = function () {
+    if (!meta.ligado || !minha() || !vencido()) return;
+    esvaziar(); throw I.falha('PRAZO', 'Passaram 24 horas sem conexão. Por segurança, os dados saíram deste aparelho. Conecte-se à internet para continuar.');
+  };
+
+  /** Sem total: mantém a escolha da pessoa, para preparar de novo no próximo acesso. O que falta enviar nunca é apagado aqui. */
+  function esvaziar(total) {
+    I.trocarLidas({}); meta = total ? { trocas: meta.trocas } : { ligado: meta.ligado, email: meta.email, contato: meta.contato, trocas: meta.trocas };
+    if (total && navigator.serviceWorker) navigator.serviceWorker.getRegistrations().then(function (l) { l.forEach(function (r) { if (new URL(raiz()).href === r.scope) r.unregister(); }); }).catch(quieto);
+    pintar();
+    return banco ? operar('leituras', 'readwrite', function (d) { return d.clear(); }).then(gravarMeta).catch(quieto) : Promise.resolve();
+  }
+
+  /* ---------- Carga ---------- */
+  function datas() {
+    var h = K.hoje();
+    function somar(iso, n) { return new Date(Date.parse(iso) + n * 864e5).toISOString().slice(0, 10); }
+    function mes(n) { var a = new Date(Date.UTC(+h.slice(0, 4), +h.slice(5, 7) - 1 + n, 1)), b = new Date(Date.UTC(a.getUTCFullYear(), a.getUTCMonth() + 1, 0)); return { de: a.toISOString().slice(0, 10), ate: b.toISOString().slice(0, 10) }; }
+    return { hoje: h, somar: somar, mes: mes, dias: function (de, ate) { var r = []; for (var i = de; i <= ate; i++) r.push(somar(h, i)); return r; },
+      mesAteHoje: [0, 1].map(function (n) { var d = somar(h, n); return { de: d.slice(0, 8) + '01', ate: d }; }) }; // hoje e amanhã: o aparelho pode virar o dia sem internet
+  }
+  /** O que o servidor já tem deste aparelho: resposta de uma consulta levada, ou undefined. */
+  function ler(acao, dados) { var m = I.lidas()[I.chaveDe(acao, dados)]; return m ? JSON.parse(m.texto) : undefined; }
+  function plano(fase, ja) {
+    var h = datas(), r = [], u = K.usuario();
+    function juntar(l) { (l || []).filter(Boolean).forEach(function (x) { var k = I.chaveDe(x[0], x[1]); if (!ja[k]) { ja[k] = true; r.push({ k: k, acao: x[0], dados: x[1] || {} }); } }); }
+    if (fase === 1) juntar([['sistema.sobre']].concat(u.perfil === 'ADMIN' ? [['usuarios.listar'], ['sistema.opcoes'], ['auditoria.listar'], ['sistema.uso']] : []));
+    I.levam.forEach(function (m) {
+      if (!K.ativo(m.modulo) || !K.pode(m.modulo, 'VER')) return;
+      try { juntar(fase === 1 ? m.listas(h) : m.detalhes && m.detalhes(h, function (a, d) { var x = ler(a, d); if (x === undefined) throw I.falha('SEM', a); return x; })); } catch (e) { if (e.codigo !== 'SEM') console.error(e); } // a lista não veio: fica sem os detalhes dela
+    });
+    return r;
+  }
+  function baixar(lista) {
+    if (!lista.length) return Promise.resolve();
+    if (!ligado()) return Promise.reject(I.falha('PAROU', ''));
+    var parte = lista.slice(0, 40), t = I.sessao.valida(), antes = I.escritas(), inicio = Date.now();
+    if (!t) return Promise.reject(I.falha('LOGIN', 'Entre de novo para atualizar os dados deste aparelho.'));
+    return I.enviar({ acao: 'sistema.leituras', dados: { pedidos: parte.map(function (p) { return { acao: p.acao, dados: p.dados, h: (I.lidas()[p.k] || {}).h || '' }; }) }, token: t }).then(I.resultado).then(function (r) {
+      var ks = [], l = I.lidas(), gravou = antes !== I.escritas();
+      ao.contato();
+      r.itens.forEach(function (x, i) {
+        var k = parte[i].k, m = l[k];
+        if (x.erro) { if (x.erro !== 'INTERNO' && m) { delete l[k]; ks.push(k); } return; }
+        var igual = !Object.prototype.hasOwnProperty.call(x, 'dados');
+        if (igual && !m) return;
+        l[k] = { texto: igual ? m.texto : JSON.stringify(x.dados), tabelas: x.lidas, quando: inicio, dia: K.hoje(), h: x.h, levar: true, vista: !!(m && m.vista), velha: gravou }; // gravou no meio: serve de reserva, e a próxima carga acerta
+        ks.push(k);
+      });
+      progresso.feitos += r.itens.length; pintar();
+      return guardarLidas(ks).then(function () { return baixar(lista.slice(Math.max(1, r.itens.length))); });
+    });
+  }
+  function sincronizar() {
+    if (andamento) return andamento;
+    clearTimeout(sincronia);
+    if (!ligado() || navigator.onLine === false || !I.sessao.valida() || document.hidden && meta.completo) return Promise.resolve(false);
+    var ja = {}, um = plano(1, ja); progresso = { feitos: 0, total: um.length }; falhaCarga = ''; pintar();
+    andamento = baixar(um).then(function () { var dois = plano(2, ja); progresso.total += dois.length; return baixar(dois); }).then(function () {
+      var l = I.lidas(), sobram = Object.keys(l).filter(function (k) { return l[k].levar && !ja[k]; }); sobram.forEach(function (k) { delete l[k]; });
+      meta.completo = Date.now(); return guardarLidas(sobram).then(gravarMeta).then(function () { return true; });
+    }).catch(function (e) {
+      if (e.codigo === 'SEM_PERMISSAO') return esvaziar(true).then(function () { K.aviso('O uso sem internet não está mais liberado para você. Os dados saíram deste aparelho.', true); return false; });
+      if (e.codigo !== 'PAROU') falhaCarga = e.message; return false;
+    }).then(function (r) { andamento = progresso = null; agendar(15 * 60000); pintar(); return r; });
+    pintar();
+    return andamento;
+  }
+  function agendar(ms) { clearTimeout(sincronia); sincronia = setTimeout(sincronizar, ms); }
+
+  /* ---------- Ligar e desligar ---------- */
+  function raiz() { return new URL(document.documentElement.dataset.raiz || './', location.href.split('#')[0]).href; }
+  function registrar() { return navigator.serviceWorker.register(raiz() + 'sw.js', { scope: raiz(), updateViaCache: 'none' }); }
+  function ligar() {
+    var u = K.usuario();
+    if (!banco || !navigator.serviceWorker) return Promise.reject(new Error('Este navegador não permite guardar os dados. Use o Chrome, o Edge ou o Safari atualizado, fora da janela anônima.'));
+    return registrar().then(function () { return navigator.serviceWorker.ready; }).then(function () {
+      meta = { ligado: true, email: u.email, usuario: u, info: K.info(), contato: Date.now(), trocas: meta.trocas };
+      if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(quieto);
+      return gravarMeta();
+    }).then(sincronizar);
+  }
+  /** Depois do login: outra pessoa no aparelho, ou liberação retirada, apaga o que havia. */
+  function conferirPessoa(u, info) {
+    abertoSemRede = false;
+    if (!meta.ligado) return Promise.resolve();
+    if (u.email !== meta.email || !u.semInternet) return esvaziar(true);
+    meta.usuario = u; meta.info = info; meta.contato = Date.now();
+    return carregarLidas().then(gravarMeta).catch(quieto);
+  }
+  function abrir() { abertoSemRede = true; return carregarLidas().then(function () { return meta; }); }
+  /** true: a carga completa cuida do que precisa estar pronto. */
+  function comecar() {
+    pintar();
+    if (ligado()) { if (!abertoSemRede) { registrar().catch(quieto); setTimeout(sincronizar, 2500); } setTimeout(function () { K.filas().forEach(function (f) { f.enviar(); }); }, 500); return true; }
+    var u = K.usuario(), nao = ''; try { nao = localStorage.getItem(AGORA_NAO); } catch (e) { /* pergunta de novo */ }
+    if (u.semInternet && banco && navigator.serviceWorker && nao !== u.email) setTimeout(oferecer, 1200);
+    return false;
+  }
+  /** Troca a tela aberta pela atual do servidor, se ninguém estiver no meio de alguma coisa. */
+  function refrescar() { if (!document.querySelector('dialog[open]') && !/^(INPUT|TEXTAREA|SELECT)$/.test((document.activeElement || {}).tagName)) K.recarregar(); }
+  ao.entrou = function () { var antes = abertoSemRede; abertoSemRede = false; pintar(); if (antes) setTimeout(refrescar, 50); contas.forEach(function (c) { c.enviar(); }); K.filas().forEach(function (f) { f.enviar(); }); agendar(5000); };
+
+  function explica() { return el('div', { class: 'pilha' }, el('p', {}, 'O sistema passa a abrir e a consultar neste aparelho mesmo sem internet, e guarda vendas, visitas, checklists e cadastros simples para enviar depois.'),
+    el('p', {}, 'Os dados que você pode ver ficam gravados aqui. Faça isso só em aparelho seu e com senha. Eles somem quando você sai do sistema ou depois de 24 horas sem conexão.')); }
+  function preparar(ev, fechar) { K.ocupar(ev.currentTarget, function () { var p = ligar(); if (fechar) p.then(null, quieto); return Promise.race([p, new Promise(function (r) { setTimeout(r, 1500); })]).then(function () { if (fechar) fechar(); secaoNova(); }).catch(function (e) { K.aviso(e.message, true); }); }); }
+  function oferecer() {
+    if (ligado() || document.querySelector('dialog[open], .sem-rede')) return;
+    var j = K.janela('Usar sem internet neste aparelho?', [explica(), el('div', { class: 'acoes' }, K.botao('Agora não', function () { try { localStorage.setItem(AGORA_NAO, K.usuario().email); } catch (e) { /* pergunta de novo */ } j.fechar(); K.aviso('Quando quiser, prepare em Minha conta.'); }), K.botao('Preparar este aparelho', function (ev) { preparar(ev, j.fechar); }, 'principal'))]);
+  }
+  function faltamEnviar() { return K.filas().reduce(function (s, f) { return s + f.todos().length; }, 0) + contas.reduce(function (s, c) { return s + c.quantas(); }, 0); }
+  ao.sair = function () {
+    var n = faltamEnviar();
+    return (n ? K.confirmar('Sair sem enviar?', (n === 1 ? 'Há 1 registro neste aparelho que ainda não foi enviado.' : 'Há ' + n + ' registros neste aparelho que ainda não foram enviados.') + ' Eles ficam guardados e sobem quando você entrar de novo aqui.', 'Sair', true) : Promise.resolve(true)).then(function (sim) { return sim && esvaziar(true).then(function () { return true; }); });
+  };
+
+  /* ---------- Cadastros guardados ---------- */
+  function fila() { return K.fila('cadastros'); }
+  /** regra: { nome, em: { 'rota.listar': fn(resposta, registro, dados) → resposta }, provisorio(dados, antes) → registro como a tela espera } */
+  K.guardaSemRede = function (rota, regra) { regras[rota] = regra; };
+  ao.podeGuardar = function (rota) { return !!regras[rota] && ligado() && !vencido(); };
+  function registro(x) { return Object.assign(regras[x.rota].provisorio(x.dados, x.base || null), { id: x.novo || x.dados.id, pendente: x.erro ? 'erro' : 'sim' }); }
+  function codigo() { return crypto.randomUUID ? crypto.randomUUID() : Date.now() + '-' + Math.random().toString(36).slice(2, 12); }
+  ao.guardar = function (rota, dados, antes) {
+    var f = fila(), id = dados.id || '', ja = id && f.todos().filter(function (x) { return x.rota === rota && (x.novo === id || x.dados.id === id) && x.id !== f.saindo() && (x.erro || !x.tentado); }).pop();
+    if (ja) { // corrige o que ainda não saiu; um envio só
+      var d = Object.assign({}, dados); if (ja.novo) delete d.id;
+      f.mudar(ja.id, { id: codigo(), dados: d, erro: undefined, versao: false, tentado: false }); return Promise.resolve(registro(Object.assign({}, ja, { dados: d, erro: '' })));
+    }
+    var pedido = codigo(), extra = { guardado: true }; if (id && antes && antes.atualizadoEm) extra.lidoEm = antes.atualizadoEm;
+    function por() {
+      var campos = { id: pedido, extra: extra, base: id ? antes : null, novo: id ? '' : 'NOVO-' + pedido.slice(0, 13).replace(/-/g, '') };
+      f.por(rota, dados, { campos: campos }); pintar();
+      return registro(Object.assign({ rota: rota, dados: dados }, campos));
+    }
+    if (navigator.onLine === false || semLogin() || NOVO.test(id) || f.todos().some(function (x) { return x.dados.id === id && id; })) return Promise.resolve(por());
+    return I.comPrazo(K.api(rota, dados, pedido, extra), 15000).catch(function (e) { if (e.codigo !== 'REDE') throw e; return por(); }); // o mesmo identificador: se já tinha chegado, não repete
+  };
+  /** Depois que o registro nasce no servidor, o provisório vira o definitivo em tudo que ainda vai sair. */
+  function nasceu(novo, id) { meta.trocas = Object.assign({}, meta.trocas); meta.trocas[novo] = id; gravarMeta(); }
+  ao.trocarIds = function (d) {
+    var t = meta.trocas; if (!t || !d) return d;
+    var texto = JSON.stringify(d); if (!/NOVO-/.test(texto)) return d;
+    return JSON.parse(texto.replace(/"(NOVO-[0-9a-z]+)"/g, function (tudo, n) { return t[n] ? JSON.stringify(t[n]) : tudo; }));
+  };
+  ao.sobrepor = function (acao, dados, r) {
+    if (!ligado()) return undefined;
+    var mudou = false;
+    fila().todos().forEach(function (x) { var fn = regras[x.rota] && regras[x.rota].em[acao]; if (!fn) return; var n = fn(r, registro(x), dados || {}); if (n !== undefined) { r = n; mudou = true; } });
+    return mudou ? r : undefined;
+  };
+  /** Ajudas para as regras dos módulos. */
+  K.sobreLista = function (l, x) { if (!l) return undefined; var i = l.findIndex(function (y) { return y.id === x.id; }), n = l.slice(); if (i >= 0) n[i] = Object.assign({}, l[i], x); else n.push(x); return n; };
+  K.soNumeros = function (v) { return String(v || '').replace(/\D/g, ''); };
+  K.foneProvisorio = function (v) { var n = K.soNumeros(v); return n && n.length <= 11 ? '55' + n : n; };
+
+  /* ---------- Situação à vista ---------- */
+  var selo = null;
+  function pintar() {
+    avisados = avisados.filter(function (a) { return a.isConnected; }); avisados.forEach(function (a) { a.replaceChildren.apply(a, conteudoSecao()); });
+    if (!K.usuario() || !ligado()) { if (selo) selo.remove(); return; }
+    var todos = [].concat.apply([], K.filas().map(function (f) { return f.todos(); })), ruins = todos.filter(function (x) { return x.erro; }).length, n = todos.length + contas.reduce(function (s, c) { return s + c.quantas(); }, 0) - ruins, fora = navigator.onLine === false;
+    var texto = ruins ? (ruins === 1 ? '1 registro não aceito' : ruins + ' registros não aceitos') : fora ? 'Sem internet' + (n ? ', ' + n + ' para enviar' : '') : semLogin() ? 'Internet de volta: entrar' + (n ? ' e enviar ' + n : '') : n ? 'Enviando ' + n + '…' : progresso && !meta.completo ? 'Preparando para uso sem internet: ' + Math.min(99, Math.round(progresso.feitos / Math.max(1, progresso.total) * 100)) + '%' : '';
+    if (!texto) { if (selo) selo.remove(); return; }
+    if (!selo) selo = el('button', { type: 'button', class: 'selo-rede', onclick: function () { if (semLogin() && navigator.onLine !== false) K.entrarDeNovo(); else envios(); } });
+    selo.className = 'selo-rede' + (ruins ? ' erro' : fora ? ' alerta' : ''); selo.textContent = texto; selo.setAttribute('aria-live', 'polite');
+    if (!selo.isConnected) document.body.append(selo);
+  }
+  K.entrarDeNovo = function () { I.sessao.entrar('Entre para enviar o que está neste aparelho e atualizar os dados.').then(function () { return K.api('sessao.obter'); }).then(function (u) { if (u.email !== meta.email) location.reload(); }).catch(function (e) { K.aviso(e.message, true); }); };
+
+  function envios() {
+    var lugar = el('div', { class: 'pilha' }), j = K.janela('Uso sem internet', lugar), parar = [];
+    function ver() {
+      if (!lugar.isConnected) { parar.forEach(function (p) { p(); }); return; }
+      var f = fila(), l = f.todos(), campo = K.filas().filter(function (x) { return x !== f; }).reduce(function (s, x) { return s + x.todos().length; }, 0), vendas = contas.reduce(function (s, c) { return s + c.quantas(); }, 0);
+      lugar.replaceChildren.apply(lugar, [el('p', {}, navigator.onLine === false ? 'Sem conexão agora. O que você gravar sobe sozinho quando a internet voltar.' : 'Conectado.'),
+        l.length ? el('ul', { class: 'pagos envios' }, l.map(function (x) {
+          var r = registro(x);
+          return el('li', {}, el('span', {}, regras[x.rota].nome + ': ' + (r.nome || r.titulo || r.clienteNome), el('small', { class: x.erro ? 'problema' : '' }, x.erro ? x.erro + (x.versao ? '' : ' Abra o registro, corrija e salve de novo.') : 'Aguardando envio.')), x.erro ? el('span', { class: 'lado' },
+            K.botao(x.versao ? 'Usar a minha versão' : 'Tentar de novo', function () { f.mudar(x.id, { erro: undefined, versao: false, extra: x.versao ? { guardado: true } : x.extra, id: codigo() }); }, 'liso'),
+            K.botao('Descartar', function () { K.confirmar('Descartar?', 'O que foi digitado em "' + (r.nome || r.titulo || r.clienteNome) + '" se perde' + (dependem(x).length ? ', e também ' + (dependem(x).length === 1 ? 'o registro que depende dele' : 'os ' + dependem(x).length + ' registros que dependem dele') : '') + '.', 'Descartar', true).then(function (sim) { if (sim) dependem(x).concat(x).forEach(function (y) { f.descartar(y.id); }); }); }, 'liso')) : null);
+        })) : null,
+        campo ? el('p', {}, (campo === 1 ? '1 registro' : campo + ' registros') + ' de visitas e checklists para enviar.') : null, vendas ? el('p', {}, (vendas === 1 ? '1 venda' : vendas + ' vendas') + ' para enviar.') : null,
+        !l.length && !campo && !vendas ? el('p', { class: 'vago' }, 'Nada esperando envio.') : null, el('p', { class: 'ajuda' }, estado()), el('div', { class: 'acoes' }, K.botao('Fechar', function () { j.fechar(); }))].filter(Boolean));
+    }
+    function dependem(x) { return x.novo ? fila().todos().filter(function (y) { return y.id !== x.id && JSON.stringify(y.dados).indexOf(x.novo) >= 0; }) : []; }
+    parar = K.filas().map(function (f) { return f.ouvir(ver); }); ver();
+  }
+
+  function hora(ms) { return new Date(ms).toLocaleString('pt-BR', { timeZone: MARCA.fuso, day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }).replace(',', ' às'); }
+  function estado() {
+    var l = I.lidas(), ks = Object.keys(l).filter(function (k) { return l[k].levar; }), t = ks.reduce(function (s, k) { return s + l[k].texto.length; }, 0);
+    if (progresso) return 'Atualizando: ' + progresso.feitos + ' de ' + progresso.total + ' consultas.';
+    return (meta.completo ? 'Dados de ' + hora(meta.completo) + ', ' + ks.length + ' consultas, ' + (t < 1048576 ? Math.ceil(t / 1024) + ' KB' : (t / 1048576).toLocaleString('pt-BR', { maximumFractionDigits: 1 }) + ' MB') + '. Valem até ' + hora(meta.contato + PRAZO) + ' se não houver conexão até lá.' : 'Ainda não terminou de preparar.') + (falhaCarga ? ' ' + falhaCarga : '');
+  }
+  function conteudoSecao() {
+    var u = K.usuario(), titulo = el('h2', {}, 'Uso sem internet');
+    if (!u.semInternet) return [titulo, el('p', { class: 'ajuda' }, u.perfil === 'ADMIN' ? 'Libere em Usuários, no cadastro de cada pessoa.' : 'Peça a quem administra para liberar no seu cadastro.')];
+    if (!ligado()) return [titulo, explica(), el('div', { class: 'acoes' }, K.botao('Preparar este aparelho', function (ev) { preparar(ev); }, 'principal'))];
+    return [titulo, el('p', { role: 'status' }, el('span', { class: 'etiqueta ' + (meta.completo ? 'certo' : 'alerta') }, meta.completo ? 'Pronto' : 'Preparando'), ' ', estado()),
+      el('div', { class: 'acoes' }, K.botao('Desligar e apagar deste aparelho', function () { K.confirmar('Apagar os dados deste aparelho?', 'O sistema volta a precisar de internet aqui. O que falta enviar continua guardado.', 'Apagar', true).then(function (sim) { if (sim) esvaziar(true).then(function () { try { localStorage.setItem(AGORA_NAO, u.email); } catch (e) { /* pergunta de novo */ } secaoNova(); K.aviso('Dados apagados deste aparelho.'); }); }); }), K.botao('Atualizar agora', function (ev) { K.ocupar(ev.currentTarget, sincronizar); }))];
+  }
+  function secaoNova() { pintar(); }
+  function secao() { if (I.demonstracao) return null; var a = el('section', { class: 'pilha sem-rede' }); avisados.push(a); a.replaceChildren.apply(a, conteudoSecao()); return a; }
+
+  addEventListener('online', function () { pintar(); if (ligado() && !semLogin()) { contas.forEach(function (c) { c.enviar(); }); agendar(4000); } });
+  addEventListener('offline', pintar);
+  document.addEventListener('visibilitychange', function () { if (!document.hidden && ligado() && Date.now() - (meta.completo || 0) > 10 * 60000) agendar(1500); });
+  setInterval(function () { if (ligado()) { if (vencido() && navigator.onLine === false) esvaziar(); pintar(); } }, 60000);
+
+  K.aparelho = { pronto: pronto, podeAbrir: podeAbrir, vencido: vencido, abrir: abrir, comecar: comecar, conferirPessoa: conferirPessoa, esvaziar: esvaziar, semLogin: semLogin, secao: secao, ler: function (a, d) { var r = ler(a, d), s = ao.sobrepor(a, d || {}, r); return s === undefined ? r : s; }, nasceu: nasceu, mudou: pintar, sincronizar: sincronizar, ligado: ligado,
+    contar: function (quantas, enviar) { contas.push({ quantas: quantas, enviar: enviar }); },
+    sobra: function (chave) { return sobras[chave]; },
+    guardarSobra: function (chave, l) { if (!banco || l === null && !sobras[chave]) return Promise.resolve(false); if (l) sobras[chave] = l; else delete sobras[chave]; return operar('meta', 'readwrite', function (d) { return l ? d.put(l, 'fila:' + chave) : d.delete('fila:' + chave); }).then(function () { return true; }).catch(function () { return false; }); } };
+  var esperavam = 0;
+  fila().ouvir(function () {
+    pintar(); var n = fila().todos().length;
+    // Tudo subiu: a tela que mostrava "Aguardando envio" passa a mostrar o que ficou no servidor.
+    if (esperavam && !n && document.querySelector('.espera-envio')) refrescar();
+    esperavam = n;
+  });
+})();
+;
 /* sobre.js */
 /* sobre.js — KHN Base. O que é o sistema, o que está ligado e quanto da capacidade está em uso. */
 (function () {
@@ -1333,7 +1672,7 @@ window.KHN = (function () {
     var uso = adm ? K.api('sistema.uso') : null; if (uso) uso.catch(function () { /* a falha aparece no lugar dela */ });
     K.carregar(area, function () { return K.api('sistema.sobre').then(function (r) { ms = Date.now() - inicio; return r; }); }, function (s) {
       var lugar = el('div', { class: 'pilha-larga' }); lugar.dataset.visita = area.dataset.visita;
-      if (adm) K.carregar(lugar, function () { var p = uso || K.api('sistema.uso'); uso = null; return p; }, function (u) { return el('div', { class: 'pilha-larga' }, secao('Capacidade', capacidade(u)), secao('Funcionamento', situacao(u, ms))); }, { memoria: false });
+      if (adm) K.carregar(lugar, function () { var p = uso || K.api('sistema.uso'); uso = null; return p; }, function (u) { return el('div', { class: 'pilha-larga' }, secao('Capacidade', capacidade(u)), secao('Funcionamento', situacao(u, ms))); }, { memoria: false, reserva: true });
       return el('div', { class: 'pilha-larga sobre' },
         el('div', { class: 'quadro painel' }, ficha([['Sistema', s.sistema], ['Versão', s.base + (s.atualizadoEm ? ', instalada em ' + quando(s.atualizadoEm) : '')], ['Ramo', s.ramo], ['Desenvolvido por', sup.nome || 'KHN Soluções'],
           ['Suporte', sup.whatsapp || sup.email ? [sup.whatsapp ? K.formato.telefone(sup.whatsapp) : null, sup.whatsapp && sup.email ? ', ' : null, sup.email || null] : null]])),
@@ -1346,10 +1685,10 @@ window.KHN = (function () {
           ['Anexos', 'PDF, JPG e PNG, até ' + s.limiteArquivo / 1048576 + ' MB cada.'],
           ['Histórico', 'Cada gravação registra quem fez, o quê e quando.'],
           ['Aparelhos', 'Computador, tablet e celular, pelo navegador atualizado. Não precisa instalar.'],
-          ['Internet', 'Necessária para usar o sistema.' + (s.recursos.some(function (r) { return /^(Checklist|Visitas)/.test(r.titulo); }) ? ' Checklists e visitas já abertos continuam sem ela e enviam depois.' : '')]
+          ['Internet', 'Necessária no primeiro acesso e para gravar no financeiro, no estoque e nas reservas. Quem tem a liberação prepara o aparelho em Minha conta e usa o resto sem ela por até 24 horas.']
         ])))
       );
-    }, { memoria: false });
+    }, { memoria: false, reserva: true });
   };
 })();
 ;
@@ -1484,6 +1823,16 @@ KHN.agenda = (function () {
       var r = { ATIVA: ['certo', 'Carteirinha válida'], VENCIDA: ['erro', 'Carteirinha vencida'], SUSPENSA: ['erro', 'Carteirinha suspensa'], CANCELADA: ['erro', 'Carteirinha cancelada'] }[c.situacao];
       return el('div', { class: 'pilha' }, el('div', { class: 'recado ' + (r[0] === 'certo' ? 'certo' : ''), role: 'status' }, el('h1', {}, r[1])), K.cartao(c), el('p', { class: 'vago' }, 'Conferido em ' + new Date().toLocaleString('pt-BR', { timeZone: MARCA.fuso, dateStyle: 'short', timeStyle: 'short' }) + '. Confira se a pessoa é a da foto.'));
     });
+  });
+})();
+;
+/* agenda_semrede.js */
+/* agenda_semrede.js — o que este módulo leva para usar sem internet. */
+(function () {
+  'use strict';
+  var K = KHN;
+  K.levar('agenda', function (h) {
+    return [['servicos.listar'], ['agenda.profissionais'], ['expediente.obter'], ['bloqueios.listar']].concat([-7, 0, 7, 14, 21].map(function (n) { var d = h.somar(h.hoje, n), dom = h.somar(d, -new Date(d + 'T12:00:00Z').getUTCDay()); return ['agenda.periodo', { de: dom, ate: h.somar(dom, 6) }]; }));
   });
 })();
 ;
@@ -1704,7 +2053,7 @@ KHN.agenda = (function () {
         nova: function (u) { return u ? { dia: (Number(u.dia) + 1) % 7, inicio: u.inicio, fim: u.fim, ultimoInicio: u.ultimoInicio } : { dia: 1, inicio: '09:00', fim: '18:00' }; },
         colunas: [{ nome: 'dia', rotulo: 'Dia', opcoes: DIAS.map(function (d, i) { return { valor: i, rotulo: d }; }) }, { nome: 'inicio', rotulo: 'Das', tipo: 'hora' }, { nome: 'fim', rotulo: 'Até as', tipo: 'hora' }, { nome: 'ultimoInicio', rotulo: 'Último início', tipo: 'hora' }] }],
       { valores: { faixas: faixas }, acao: 'Salvar horários', enviar: function (d) { return salvar(d).then(function () { K.aviso('Horários salvos.'); }); } }));
-    }, { memoria: false });
+    }, { memoria: false, reserva: true });
     var tabela = K.registros(folgas, { buscar: function () { return K.api('bloqueios.listar').then(function (r) { return r.filter(function (b) { return b.dataFim >= hoje; }); }); }, ordenar: function (a, b) { return a.dataInicio < b.dataInicio ? -1 : 1; }, lista: {
       nome: ['bloqueio', 'bloqueios'], aoAbrir: bloquear, vazio: { titulo: 'Nenhum bloqueio', texto: 'Folgas, férias e compromissos entram aqui e somem do portal.' },
       colunas: [{ rotulo: 'Período', valor: periodo }, { rotulo: 'Motivo', valor: function (b) { return b.motivo; } }] } });
@@ -1895,6 +2244,19 @@ KHN.agenda = (function () {
   K.modulo({ nome: 'visitas', telas: [{ rota: 'reservas', grupo: 'Atendimento', titulo: 'Reservas', icone: 'reserva', mostrar: tela }] });
 })();
 ;
+/* visitas_semrede.js */
+/* visitas_semrede.js — o que este módulo leva para usar sem internet. */
+(function () {
+  'use strict';
+  var K = KHN;
+  K.levar('visitas', function (h) {
+    return [['reservas.listar'], ['reservas.opcoes']].concat(h.dias(-1, 3).map(function (d) { return ['visitas.dia', { data: d, equipeId: '' }]; }));
+  }, function (h, ler) {
+    return [0, 1].reduce(function (r, n) { return r.concat(ler('visitas.dia', { data: h.somar(h.hoje, n), equipeId: '' }).itens); }, []).map(function (v) { return ['visitas.obter', { id: v.id }]; })
+      .concat(K.pode('visitas', 'TUDO') ? ler('reservas.listar').slice(0, 80).map(function (x) { return ['reservas.obter', { id: x.id }]; }) : []);
+  });
+})();
+;
 /* hospedagem.js */
 /* hospedagem.js — quem chega, quem está, quem sai e as vagas dos próximos dias. */
 (function () {
@@ -1922,19 +2284,33 @@ KHN.agenda = (function () {
   K.modulo({ nome: 'hospedagem', tabelas: { ESPACOS: 'Espaços' }, telas: [{ rota: 'hospedagem', grupo: 'Atendimento', titulo: 'Hospedagem', icone: 'casa', mostrar: tela }] });
 })();
 ;
+/* hospedagem_semrede.js */
+/* hospedagem_semrede.js — o que este módulo leva para usar sem internet. */
+(function () {
+  'use strict';
+  var K = KHN;
+  K.levar('hospedagem', function (h) {
+    return [['hospedagem.quadro']];
+  }, function (h, ler) {
+    return ler('hospedagem.quadro').dentro.filter(function (r) { return r.diarioId; }).map(function (r) { return ['visitas.obter', { id: r.diarioId }]; });
+  });
+})();
+;
 /* vendas.js */
 /* vendas.js — balcão. Leitor de código funciona como teclado: digita o código e manda Enter. A venda é guardada no aparelho e enviada em seguida: o balcão não espera o servidor, e sem internet ela sobe depois, sem duplicar. */
 (function () {
   'use strict';
   var K = KHN, el = K.el, dinheiro = K.formato.dinheiro, CHAVE = 'khn.vendas.' + MARCA.id, memoria = [], semMemoria = false, enviando = null, aoMudarFila = null, relogio = null;
   function ler() { if (semMemoria) return memoria; try { return JSON.parse(localStorage.getItem(CHAVE)) || []; } catch (e) { return memoria; } }
-  function guardar(l) { memoria = l; try { localStorage.setItem(CHAVE, JSON.stringify(l)); } catch (e) { semMemoria = true; } if (aoMudarFila) aoMudarFila(); }
+  function guardar(l) { memoria = l; try { localStorage.setItem(CHAVE, JSON.stringify(l)); } catch (e) { semMemoria = true; } if (aoMudarFila) aoMudarFila(); if (K.aparelho) K.aparelho.mudou(); }
+  if (K.aparelho) K.aparelho.contar(function () { return ler().length; }, subir);
   addEventListener('beforeunload', function (ev) { if (semMemoria && memoria.length) ev.preventDefault(); });
 
   /** Envia uma a uma, na ordem. Sem rede, para e tenta depois. Recusada pelo servidor fica à vista para a pessoa decidir. */
   function subir() {
     if (!K.ativo('vendas')) return Promise.resolve(0);
     if (enviando) return enviando;
+    if (K.aparelho && K.aparelho.semLogin()) return Promise.resolve(0);
     var feitas = 0;
     function proxima() {
       var v = ler().find(function (x) { return !x.erro; });
@@ -2089,6 +2465,16 @@ KHN.agenda = (function () {
   K.modulo({ nome: 'vendas', tabelas: { VENDAS: 'Vendas no balcão', VENDAS_CAIXA: 'Caixas' }, acoes: { FECHAR_CAIXA: 'Fechou o caixa' }, telas: [{ rota: 'vendas', manter: function () { if (K.pode('vendas', 'EDITAR')) K.manter('vendas.preparar').catch(function () { /* busca ao abrir */ }); }, grupo: 'Vendas', titulo: 'Venda rápida', icone: 'venda', mostrar: tela }] });
 })();
 ;
+/* vendas_semrede.js */
+/* vendas_semrede.js — o que este módulo leva para usar sem internet. */
+(function () {
+  'use strict';
+  var K = KHN;
+  K.levar('vendas', function (h) {
+    return [['vendas.preparar'], ['vendas.caixas']].concat(h.dias(-6, 1).map(function (d) { return ['vendas.listar', { data: d }]; }));
+  });
+})();
+;
 /* orcamentos.js */
 /* orcamentos.js — do orçamento à entrega. */
 (function () {
@@ -2098,6 +2484,7 @@ KHN.agenda = (function () {
   var FILTROS = [['andamento', 'Em andamento', ['RASCUNHO', 'ENVIADO', 'VENCIDO', 'APROVADO']], ['concluidos', 'Concluídos', ['CONCLUIDO']], ['encerrados', 'Recusados e cancelados', ['RECUSADO', 'CANCELADO']]];
   function etiqueta(s) { return K.etiqueta(SIT[s][0], SIT[s][1]); }
   function situacao(o) { return o.aceito && o.situacao === 'ENVIADO' || o.aceitoEm && o.situacao === 'ENVIADO' ? K.etiqueta('Aceito pelo cliente', 'certo') : etiqueta(o.situacao); }
+  function numero(o) { return /^NOVO-/.test(o.id) ? 'sem número' : o.id; }
   function primeiroNome(n) { return n.split(' ')[0]; }
 
   function tela(area) {
@@ -2107,7 +2494,7 @@ KHN.agenda = (function () {
     function desenhar() {
       lugar.replaceChildren(K.lista({ itens: itens.filter(function (o) { return filtro[2].indexOf(o.situacao) >= 0; }), estado: estado, nome: ['orçamento', 'orçamentos'], buscar: true, aoAbrir: function (o) { abrir(o.id); },
         vazio: { titulo: filtro === FILTROS[0] ? 'Nenhum orçamento em andamento' : 'Nada aqui', texto: filtro === FILTROS[0] ? 'Monte o primeiro e baixe o PDF para enviar.' : 'Os orçamentos ' + filtro[1].toLowerCase() + ' aparecem nesta lista.', acao: pode && filtro === FILTROS[0] ? { texto: 'Novo orçamento', fn: novo } : null }, colunas: [
-          { rotulo: 'Cliente', valor: function (o) { return o.clienteNome; } }, { rotulo: 'Orçamento', valor: function (o) { return o.id + (o.titulo ? ', ' + o.titulo : ''); } }, { rotulo: 'Data', curto: true, valor: function (o) { return data(o.data); } }, { rotulo: 'Entrega', curto: true, valor: function (o) { return data(o.entrega); } },
+          { rotulo: 'Cliente', valor: function (o) { return o.clienteNome; } }, { rotulo: 'Orçamento', valor: function (o) { return numero(o) + (o.titulo ? ', ' + o.titulo : ''); } }, { rotulo: 'Data', curto: true, valor: function (o) { return data(o.data); } }, { rotulo: 'Entrega', curto: true, valor: function (o) { return data(o.entrega); } },
           { rotulo: 'Total', numero: true, valor: function (o) { return dinheiro(o.total); } }, { rotulo: 'Situação', valor: situacao }] }));
     }
     function trocar(o) { itens = itens.filter(function (x) { return x.id !== o.id; }); itens.unshift(o); itens.sort(function (a, b) { return a.id < b.id ? 1 : -1; }); desenhar(); }
@@ -2116,7 +2503,7 @@ KHN.agenda = (function () {
     function opcoes(b, fn) { K.ocupar(b, function () { return K.api('orcamentos.opcoes').then(fn).catch(function (e) { K.aviso(e.message, true); }); }); }
 
     function abrir(id) {
-      K.detalhe('Orçamento ' + id, function () { return K.api('orcamentos.obter', { id: id }); }, function (o, j) {
+      K.detalhe('Orçamento ' + numero({ id: id }), function () { return K.api('orcamentos.obter', { id: id }); }, function (o, j) {
         var b = [], c = o.condicao || {}, aberto = ['RASCUNHO', 'ENVIADO', 'VENCIDO'].indexOf(o.situacao) >= 0;
         function mudou(texto) { return function (n) { trocar(n); j.mostrar(n); K.aviso(texto); }; }
         function ir(para, texto) { return K.executar('orcamentos.situacao', { id: o.id, para: para }, mudou(texto)); }
@@ -2131,6 +2518,7 @@ KHN.agenda = (function () {
         if (pode && o.situacao === 'RECUSADO') b.push(K.botao('Reabrir', ir('RASCUNHO', 'Orçamento reaberto.')));
         if (pode) b.push(K.botao('Copiar para um novo', function (ev) { opcoes(ev.currentTarget, function (x) { j.fechar(); formulario(x, Object.assign({}, o, { id: '', data: '', validade: x.validade, entrega: '', condicao: Object.assign({}, c, { primeiro: '' }) })); }); }));
         if (K.pode('orcamentos', 'TUDO') && ['APROVADO', 'CONCLUIDO'].indexOf(o.situacao) >= 0) b.push(K.botao('Cancelar orçamento', function () { K.pedirMotivo({ titulo: 'Cancelar o orçamento?', texto: 'As contas a receber, a baixa no estoque e a comissão são desfeitas.', rota: 'orcamentos.cancelar', dados: { id: o.id }, acao: 'Cancelar orçamento', feito: mudou('Orçamento cancelado.') }); }, 'perigo'));
+        if (o.pendente) b = pode ? [K.botao('Alterar', function (ev) { opcoes(ev.currentTarget, function (x) { formulario(x, o, function (n) { j.mostrar(n); }); }); })] : []; // o resto depende de o servidor já ter recebido
         var resto = o.total - (c.entrada || 0);
         return [K.fichas([['Cliente', o.clienteNome], ['Título', o.titulo], ['Situação', situacao(o)], ['Aceite', o.aceitoEm ? o.aceitoPor + ', em ' + K.formato.dataHora(o.aceitoEm) : ''], ['Data', data(o.data)], ['Válido até', data(o.validade)], ['Entrega', data(o.entrega)], ['Responsável', o.equipeNome], ['Operação', o.operacao.nome], ['Motivo', o.motivo]]),
           el('div', { class: 'acoes', style: 'justify-content:flex-start' }, b), K.partes('orcamento.detalhes', o, j), K.tabelaItens(o.itens),
@@ -2152,7 +2540,7 @@ KHN.agenda = (function () {
       function op(d) { return x.operacoes.find(function (y) { return y.codigo === d.operacao; }) || {}; }
       var valores = o ? { clienteId: o.clienteId, titulo: o.titulo, operacao: o.operacao.codigo, equipeId: o.equipeId, itens: o.itens, acrescimo: o.acrescimo || '', desconto: o.desconto || '', entrada: c.entrada || '', parcelas: c.parcelas || 1, primeiro: c.primeiro, validade: o.validade, entrega: o.entrega, observacoes: o.observacoes } : { operacao: x.operacoes[0].codigo, parcelas: 1, validade: x.validade };
       if (!x.operacoes.some(function (y) { return y.codigo === valores.operacao; })) valores.operacao = x.operacoes[0].codigo;
-      K.editar({ titulo: alterar ? 'Alterar ' + o.id : 'Novo orçamento', larga: true, rota: 'orcamentos.salvar', acao: 'Salvar orçamento', feito: 'Orçamento salvo.', valores: valores, aoSalvar: function (n) { trocar(n); if (feito) feito(n); else abrir(n.id); }, preparar: function (d) {
+      K.editar({ titulo: alterar ? 'Alterar ' + numero(o) : 'Novo orçamento', larga: true, registro: alterar ? o : null, rota: 'orcamentos.salvar', acao: 'Salvar orçamento', feito: 'Orçamento salvo.', valores: valores, aoSalvar: function (n) { trocar(n); if (feito) feito(n); else if (!n.pendente) abrir(n.id); }, preparar: function (d) {
         var r = alterar ? { id: o.id, data: o.data } : {}; ['clienteId', 'titulo', 'operacao', 'equipeId', 'itens', 'acrescimo', 'desconto', 'validade', 'entrega', 'observacoes'].forEach(function (k) { r[k] = d[k] || ''; });
         r.condicao = { entrada: d.entrada, parcelas: d.parcelas, primeiro: d.primeiro };
         return r;
@@ -2171,6 +2559,27 @@ KHN.agenda = (function () {
     }
   }
   K.modulo({ nome: 'orcamentos', tabelas: { ORCAMENTOS: 'Orçamentos' }, acoes: { APROVAR: 'Aprovou', CONCLUIR: 'Concluiu' }, telas: [{ rota: 'orcamentos', grupo: 'Vendas', titulo: 'Orçamentos', icone: 'orcamento', mostrar: tela }] });
+})();
+;
+/* orcamentos_semrede.js */
+/* orcamentos_semrede.js — o que este módulo leva para usar sem internet, e o cadastro que ele guarda até a rede voltar. */
+(function () {
+  'use strict';
+  var K = KHN;
+  K.levar('orcamentos', function (h) {
+    return [['orcamentos.listar'], ['orcamentos.opcoes']];
+  }, function (h, ler) {
+    return ler('orcamentos.listar').filter(function (o, i) { return i < 40 || ['RASCUNHO', 'ENVIADO', 'VENCIDO', 'APROVADO'].indexOf(o.situacao) >= 0; }).slice(0, 150).map(function (o) { return ['orcamentos.obter', { id: o.id }]; });
+  });
+  /** A mesma conta da prévia do formulário; a que vale é a do servidor, quando receber. */
+  function item(i) { var q = K.lerNumero(i.pecas), l = K.lerNumero(i.largura), a = K.lerNumero(i.altura), p = K.lerNumero(i.preco); if (l && a) q = Math.round(q * l * a * 1000) / 1000; return Object.assign({}, i, { pecas: K.lerNumero(i.pecas), largura: l || null, altura: a || null, preco: p, quantidade: q, custo: 0, total: Math.round(q * p * 100) / 100 }); }
+  K.guardaSemRede('orcamentos.salvar', { nome: 'Orçamento', provisorio: function (d, antes) {
+    var o = K.aparelho.ler('orcamentos.opcoes') || { clientes: [], operacoes: [], equipe: [] }, achar = function (l, k, v) { return l.find(function (y) { return y[k] === v; }) || {}; }, itens = (d.itens || []).map(item), c = d.condicao || {}, cli = achar(o.clientes, 'id', d.clienteId);
+    return Object.assign({ situacao: 'RASCUNHO' }, antes, d, { data: d.data || K.hoje(), clienteNome: cli.nome || antes && antes.clienteNome || '', clienteWhatsapp: cli.whatsapp || '', itens: itens, acrescimo: K.lerNumero(d.acrescimo), desconto: K.lerNumero(d.desconto), total: Math.round((itens.reduce(function (s, i) { return s + i.total; }, 0) + K.lerNumero(d.acrescimo) - K.lerNumero(d.desconto)) * 100) / 100,
+      custo: 0, operacao: achar(o.operacoes, 'codigo', d.operacao), equipeNome: achar(o.equipe, 'id', d.equipeId).nome || '', aceitoEm: '', aceitoPor: '', motivo: '', condicao: { entrada: K.lerNumero(c.entrada), parcelas: Number(c.parcelas) || 1, primeiro: c.primeiro || '' } });
+  }, em: {
+    'orcamentos.listar': function (r, x) { var l = K.sobreLista(r, { id: x.id, clienteNome: x.clienteNome, titulo: x.titulo, data: x.data, validade: x.validade, entrega: x.entrega, total: x.total, situacao: x.situacao, aceito: false, pendente: x.pendente }); return l && l.sort(function (a, b) { return /^NOVO-/.test(b.id) - /^NOVO-/.test(a.id); }); },
+    'orcamentos.obter': function (r, x, d) { return d.id === x.id ? Object.assign({}, r, x) : undefined; } } });
 })();
 ;
 /* producao.js */
@@ -2258,6 +2667,18 @@ KHN.agenda = (function () {
   K.modulo({ nome: 'producao', tabelas: { PRODUCAO_ORDENS: 'Ordens', PRODUCAO_ETAPAS: 'Etapas' }, acoes: { MOVER_ETAPA: 'Mudou de etapa', PARAR: 'Parou', RETOMAR: 'Retomou' }, telas: [{ rota: 'producao', grupo: 'Vendas', titulo: 'Produção', icone: 'etapas', mostrar: tela }] });
 })();
 ;
+/* producao_semrede.js */
+/* producao_semrede.js — o que este módulo leva para usar sem internet. */
+(function () {
+  'use strict';
+  var K = KHN;
+  K.levar('producao', function (h) {
+    return [['producao.quadro']];
+  }, function (h, ler) {
+    return ler('producao.quadro').ordens.slice(0, 150).map(function (o) { return ['producao.obter', { id: o.id }]; });
+  });
+})();
+;
 /* clientes.js */
 /* clientes.js — cadastro de clientes; no modo completo, também fornecedores, documento, endereço e contatos. */
 (function () {
@@ -2339,6 +2760,22 @@ KHN.agenda = (function () {
   K.modulo({ nome: 'clientes', tabelas: { CLIENTES: 'Clientes' }, telas: [{ rota: 'clientes', grupo: 'Cadastros', titulo: 'Clientes', icone: 'pessoas', mostrar: tela }] });
 })();
 ;
+/* clientes_semrede.js */
+/* clientes_semrede.js — o que este módulo leva para usar sem internet, e o cadastro que ele guarda até a rede voltar. */
+(function () {
+  'use strict';
+  var K = KHN;
+  K.levar('clientes', function (h) {
+    return [['clientes.listar']];
+  });
+  function opcao(r, x) { return r && x.papeis.indexOf('CLIENTE') >= 0 ? Object.assign({}, r, { clientes: K.sobreLista(r.clientes, { id: x.id, nome: x.nome, whatsapp: x.whatsapp }) }) : undefined; }
+  K.guardaSemRede('clientes.salvar', { nome: 'Cadastro', provisorio: function (d, antes) {
+    var x = Object.assign({ razaoSocial: '', email: '', cidade: '', contatos: [], papeis: ['CLIENTE'] }, antes, d);
+    x.whatsapp = K.foneProvisorio(d.whatsapp); x.documento = String(d.documento || '').replace(/[^0-9A-Za-z]/g, '').toUpperCase(); x.contatos = (x.contatos || []).map(function (c) { return Object.assign({}, c, { telefone: K.foneProvisorio(c.telefone) }); });
+    if (antes && antes.papeis && antes.papeis.indexOf('EQUIPE') >= 0) x.papeis = x.papeis.concat('EQUIPE'); return x;
+  }, em: { 'clientes.listar': function (r, x) { return K.sobreLista(r, x); }, 'animais.opcoes': opcao, 'orcamentos.opcoes': opcao } });
+})();
+;
 /* animais.js */
 /* animais.js — ficha de cada animal, vacinas e outros cuidados. */
 (function () {
@@ -2369,7 +2806,7 @@ KHN.agenda = (function () {
       K.detalhe(nome, function () { return K.api('animais.obter', { id: id }); }, function (a, j) {
         function mudou(n) { j.mostrar(n); trocar(n); }
         return [el('div', { class: 'animal-topo' }, retrato(a, 'grande'), el('div', {}, el('p', {}, el('strong', {}, descricao(a))), el('p', { class: 'vago' }, 'Tutor: ' + a.clienteNome), a.cor ? el('p', { class: 'vago' }, a.cor) : null, a.castrado ? el('p', { class: 'vago' }, a.castrado === 'Sim' ? 'Castrado' : 'Não castrado') : null, a.ativo ? null : K.etiqueta('Não atendemos mais'), a.motivo ? el('p', { class: 'vago' }, a.motivo) : null)),
-          pode() ? el('div', { class: 'acoes', style: 'justify-content:flex-start' }, K.botao('Alterar ficha', comOpcoes(function (o) { formulario(o, a, mudou); })), K.botao('Registrar cuidado', comOpcoes(function (o) { cuidado(o, a, null, mudou); }), 'principal')) : null, rotina(a),
+          pode() ? el('div', { class: 'acoes', style: 'justify-content:flex-start' }, K.botao('Alterar ficha', comOpcoes(function (o) { formulario(o, a, mudou); })), a.pendente ? null : K.botao('Registrar cuidado', comOpcoes(function (o) { cuidado(o, a, null, mudou); }), 'principal')) : null, rotina(a),
           el('section', { class: 'secao' }, el('h3', {}, 'Vacinas e cuidados'), a.cuidados.length ? el('ul', { class: 'pagos' }, a.cuidados.map(function (s) { return el('li', {}, el('span', {}, s.nome, el('small', {}, s.tipo + ', ' + data(s.data) + (s.proxima ? '. Próxima: ' + data(s.proxima) : '') + (s.observacao ? '. ' + s.observacao : ''))), el('span', { class: 'lado' }, s.vencido ? K.etiqueta('Vencida', 'erro') : null, s.arquivoId ? K.botao('Ver anexo', function (ev) { K.ocupar(ev.currentTarget, function () { return K.api('animais.anexo', { id: s.arquivoId }).then(K.baixar).catch(function (e) { K.aviso(e.message, true); }); }); }, 'liso') : null, pode() ? K.botao('Alterar', comOpcoes(function (o) { cuidado(o, a, s, mudou); }), 'liso') : null)); })) : el('p', { class: 'vago' }, 'Nenhum registro ainda.'))];
       }, { larga: true });
     }
@@ -2388,6 +2825,25 @@ KHN.agenda = (function () {
     }
   }
   K.modulo({ nome: 'animais', tabelas: { ANIMAIS: 'Animais', ANIMAIS_SAUDE: 'Vacinas e cuidados' }, telas: [{ rota: 'animais', grupo: 'Cadastros', titulo: 'Animais', icone: 'pata', mostrar: tela }] });
+})();
+;
+/* animais_semrede.js */
+/* animais_semrede.js — o que este módulo leva para usar sem internet, e o cadastro que ele guarda até a rede voltar. */
+(function () {
+  'use strict';
+  var K = KHN;
+  K.levar('animais', function (h) {
+    return [['animais.listar'], ['animais.opcoes']];
+  }, function (h, ler) {
+    return ler('animais.listar').filter(function (a) { return a.ativo; }).slice(0, 400).map(function (a) { return ['animais.obter', { id: a.id }]; });
+  });
+  function dono(x) { var c = ((K.aparelho.ler('animais.opcoes') || {}).clientes || []).find(function (y) { return y.id === x.clienteId; }); return c ? c.nome : ''; }
+  K.guardaSemRede('animais.salvar', { nome: 'Animal', provisorio: function (d, antes) {
+    var x = Object.assign({ foto: '', cuidados: [], idade: '' }, antes, d); x.clienteNome = dono(x) || x.clienteNome || ''; x.peso = K.lerNumero(d.peso) || null; x.veterinarioFone = K.foneProvisorio(d.veterinarioFone);
+    x.remediosHoje = x.remedios = (d.remedios || []).filter(function (m) { return m.nome; }); return x;
+  }, em: {
+    'animais.listar': function (r, x) { return K.sobreLista(r, Object.assign({ id: x.id, nome: x.nome, foto: x.foto, especie: x.especie, raca: x.raca || '', clienteId: x.clienteId, clienteNome: x.clienteNome, ativo: x.ativo !== false, situacao: x.ativo === false ? 'INATIVO' : '', pendente: x.pendente }, /^NOVO-/.test(x.id) ? { vence: '', venceNome: '' } : {})); },
+    'animais.obter': function (r, x, d) { return d.id === x.id ? Object.assign({}, r, x) : undefined; } } });
 })();
 ;
 /* carteirinha.js */
@@ -2437,6 +2893,18 @@ KHN.agenda = (function () {
   K.modulo({ nome: 'carteirinha', tabelas: { CARTEIRINHAS: 'Carteirinhas' }, acoes: { SEGUNDA_VIA: 'Emitiu segunda via', RENOVAR: 'Renovou' }, telas: [{ rota: 'carteirinhas', grupo: 'Cadastros', titulo: 'Carteirinhas', icone: 'carteirinha', mostrar: tela }] });
 })();
 ;
+/* carteirinha_semrede.js */
+/* carteirinha_semrede.js — o que este módulo leva para usar sem internet. */
+(function () {
+  'use strict';
+  var K = KHN;
+  K.levar('carteirinha', function (h) {
+    return [['carteirinhas.listar']];
+  }, function (h, ler) {
+    return ler('carteirinhas.listar').itens.slice(0, 300).map(function (c) { return ['carteirinhas.obter', { id: c.id }]; });
+  });
+})();
+;
 /* eventos.js */
 /* eventos.js — eventos, lista de presença e ata. */
 (function () {
@@ -2478,6 +2946,18 @@ KHN.agenda = (function () {
   K.modulo({ nome: 'eventos', tabelas: { EVENTOS: 'Eventos', EVENTOS_PRESENCAS: 'Presenças' }, acoes: { ATA: 'Escreveu a ata' }, telas: [{ rota: 'eventos', grupo: 'Atendimento', titulo: 'Eventos', icone: 'evento', mostrar: tela }] });
 })();
 ;
+/* eventos_semrede.js */
+/* eventos_semrede.js — o que este módulo leva para usar sem internet. */
+(function () {
+  'use strict';
+  var K = KHN;
+  K.levar('eventos', function (h) {
+    return [['eventos.listar']];
+  }, function (h, ler) {
+    return ler('eventos.listar').slice(0, 20).map(function (e) { return ['eventos.obter', { id: e.id }]; });
+  });
+})();
+;
 /* arquivos.js */
 /* arquivos.js — documentos de cada cliente e o que falta entregar. */
 (function () {
@@ -2499,6 +2979,18 @@ KHN.agenda = (function () {
     }
   }
   K.modulo({ nome: 'arquivos', tabelas: { CLIENTES_ARQUIVOS: 'Arquivos dos clientes' }, telas: [{ rota: 'arquivos', grupo: 'Cadastros', titulo: 'Arquivos', icone: 'pasta', mostrar: tela }] });
+})();
+;
+/* arquivos_semrede.js */
+/* arquivos_semrede.js — o que este módulo leva para usar sem internet. */
+(function () {
+  'use strict';
+  var K = KHN;
+  K.levar('arquivos', function (h) {
+    return [['arquivos.clientes']];
+  }, function (h, ler) {
+    return ler('arquivos.clientes').sort(function (a, b) { return b.quantidade - a.quantidade; }).slice(0, 200).map(function (c) { return ['arquivos.doCliente', { clienteId: c.id }]; });
+  });
 })();
 ;
 /* itens.js */
@@ -2596,6 +3088,21 @@ KHN.agenda = (function () {
   } }] });
 })();
 ;
+/* produtos_semrede.js */
+/* produtos_semrede.js — o que este módulo leva para usar sem internet, e o cadastro que ele guarda até a rede voltar. */
+(function () {
+  'use strict';
+  var K = KHN;
+  K.levar('produtos', function (h) {
+    return [['produtos.listar']];
+  });
+  K.guardaSemRede('produtos.salvar', { nome: 'Item', provisorio: function (d, antes) {
+    var x = Object.assign({ composicao: [] }, antes, d); x.preco = K.lerNumero(d.preco); x.custo = K.lerNumero(d.custo); x.estoqueMinimo = K.lerNumero(d.estoqueMinimo); x.codigo = String(d.codigo || '').toUpperCase(); x.composicao = (x.composicao || []).filter(function (m) { return m.produtoId; }); return x;
+  }, em: {
+    'produtos.listar': function (r, x) { return r && Object.assign({}, r, { itens: K.sobreLista(r.itens, x) }); },
+    'orcamentos.opcoes': function (r, x) { return r && x.ativo !== false ? Object.assign({}, r, { produtos: K.sobreLista(r.produtos, { id: x.id, nome: x.nome, codigo: x.codigo, unidade: x.unidade, preco: x.preco, custo: x.custo }) }) : undefined; } } });
+})();
+;
 /* estoque.js */
 /* estoque.js — saldo, movimentos e contagem. */
 (function () {
@@ -2630,6 +3137,18 @@ KHN.agenda = (function () {
         { nome: 'contado', rotulo: 'Quantidade contada', tipo: 'numero', obrigatorio: true, ajuda: 'O sistema tem ' + K.numero(r.saldo) + ' ' + r.unidade + ' e lança a diferença.' }, { nome: 'observacao', rotulo: 'Observação', limite: 300 }] });
     }
   } }] });
+})();
+;
+/* estoque_semrede.js */
+/* estoque_semrede.js — o que este módulo leva para usar sem internet. */
+(function () {
+  'use strict';
+  var K = KHN;
+  K.levar('estoque', function (h) {
+    return [['estoque.listar'], ['estoque.giro', { dias: 30, usoInterno: false }], ['estoque.sugestao', { cobrir: '', entrega: '', dias: 30 }], ['perdas.listar'], ['perdas.opcoes'], ['inventarios.listar']].concat(h.mesAteHoje.map(function (p) { return ['estoque.auditoria', p]; }));
+  }, function (h, ler) {
+    return ler('estoque.listar').itens.slice(0, 200).map(function (i) { return ['estoque.historico', { produtoId: i.id }]; }).concat(ler('inventarios.listar').itens.slice(0, 5).map(function (i) { return ['inventarios.obter', { id: i.id }]; }));
+  });
 })();
 ;
 /* inventario.js */
@@ -2668,7 +3187,7 @@ KHN.agenda = (function () {
           { nome: 'cego', rotulo: 'Às cegas: quem conta não vê o saldo do sistema', tipo: 'booleano' }] });
       }
     }
-    function abrir(id) { limpar(); area.append(voltar()); K.carregar(area, function () { return K.api('inventarios.obter', { id: id }); }, function (i) { mostrar(i); return el('span'); }, { memoria: false }); }
+    function abrir(id) { limpar(); area.append(voltar()); K.carregar(area, function () { return K.api('inventarios.obter', { id: id }); }, function (i) { mostrar(i); return el('span'); }, { memoria: false, reserva: true }); }
     function voltar() { return K.botao('Voltar para os inventários', listar, 'liso'); }
 
     function mostrar(i) {
@@ -3013,6 +3532,16 @@ KHN.agenda = (function () {
   K.compras = { lancar: lancar };
 })();
 ;
+/* compras_semrede.js */
+/* compras_semrede.js — o que este módulo leva para usar sem internet. */
+(function () {
+  'use strict';
+  var K = KHN;
+  K.levar('compras', function (h) {
+    return [['compras.listar'], ['compras.opcoes']];
+  });
+})();
+;
 /* etiquetas.js */
 /* etiquetas.js — folhas de etiquetas em A4, com posição inicial para aproveitar a folha já usada. */
 (function () {
@@ -3068,6 +3597,16 @@ KHN.agenda = (function () {
     });
   }
   K.modulo({ nome: 'etiquetas', telas: [{ rota: 'etiquetas', grupo: 'Estoque', titulo: 'Etiquetas', icone: 'codigo', mostrar: tela }] });
+})();
+;
+/* etiquetas_semrede.js */
+/* etiquetas_semrede.js — o que este módulo leva para usar sem internet. */
+(function () {
+  'use strict';
+  var K = KHN;
+  K.levar('etiquetas', function (h) {
+    return [['etiquetas.listar']];
+  });
 })();
 ;
 /* circulacao.js */
@@ -3127,6 +3666,18 @@ KHN.agenda = (function () {
     }
   }
   K.modulo({ nome: 'circulacao', tabelas: { ACERVO: 'Itens que saem e voltam', CIRCULACAO: 'Retiradas', CIRCULACAO_ESPERA: 'Lista de espera' }, acoes: { DEVOLVER: 'Registrou devolução', RENOVAR: 'Renovou', PERDA: 'Deu baixa por perda' }, telas: [{ rota: 'circulacao', grupo: 'Estoque', titulo: 'Retiradas e devoluções', icone: 'vai', mostrar: tela }] });
+})();
+;
+/* circulacao_semrede.js */
+/* circulacao_semrede.js — o que este módulo leva para usar sem internet. */
+(function () {
+  'use strict';
+  var K = KHN;
+  K.levar('circulacao', function (h) {
+    return [['circulacao.quadro']];
+  }, function (h, ler) {
+    return ler('circulacao.quadro').itens.slice(0, 200).map(function (i) { return ['circulacao.item', { id: i.id }]; });
+  });
 })();
 ;
 /* pacotes.js */
@@ -3411,6 +3962,16 @@ KHN.agenda = (function () {
   K.modulo({ nome: 'pacotes', tabelas: { PACOTES: 'Pacotes', PACOTES_CLIENTES: 'Pacotes vendidos' }, acoes: { USAR_PACOTE: 'Usou o pacote', COBRAR_A_PARTE: 'Passou a cobrar à parte', TROCAR_PARA_PACOTE: 'Trocou o serviço e usou o pacote', MANTER_A_PARTE: 'Manteve fora do pacote' }, telas: [{ rota: 'pacotes', grupo: 'Atendimento', titulo: 'Pacotes', icone: 'pacote', mostrar: tela }] });
 })();
 ;
+/* pacotes_semrede.js */
+/* pacotes_semrede.js — o que este módulo leva para usar sem internet. */
+(function () {
+  'use strict';
+  var K = KHN;
+  K.levar('pacotes', function (h) {
+    return [['pacotesClientes.listar'], ['pacotes.listar'], ['pacotesClientes.fora']];
+  });
+})();
+;
 /* lembretes.js */
 /* lembretes.js — mensagens prontas para a equipe enviar pelo WhatsApp. */
 (function () {
@@ -3454,6 +4015,16 @@ KHN.agenda = (function () {
   K.modulo({ nome: 'lembretes', tabelas: { LEMBRETES: 'Lembretes' }, telas: [{ rota: 'lembretes', grupo: 'Atendimento', titulo: 'Lembretes', icone: 'mensagem', mostrar: tela }] });
 })();
 ;
+/* lembretes_semrede.js */
+/* lembretes_semrede.js — o que este módulo leva para usar sem internet. */
+(function () {
+  'use strict';
+  var K = KHN;
+  K.levar('lembretes', function (h) {
+    return [['lembretes.listar']];
+  });
+})();
+;
 /* agendagoogle.js */
 /* agendagoogle.js — aviso na agenda quando algo não foi copiado para o Google Agenda. */
 (function () {
@@ -3471,6 +4042,16 @@ KHN.agenda = (function () {
     return lugar;
   }, 'agendagoogle');
   K.modulo({ nome: 'agendagoogle', tabelas: { AGENDA_GOOGLE: 'Google Agenda' }, telas: [] });
+})();
+;
+/* agendagoogle_semrede.js */
+/* agendagoogle_semrede.js — o que este módulo leva para usar sem internet. */
+(function () {
+  'use strict';
+  var K = KHN;
+  K.levar('agendagoogle', function (h) {
+    return [['agendagoogle.situacao']];
+  });
 })();
 ;
 /* financeiro.js */
@@ -3664,6 +4245,22 @@ KHN.agenda = (function () {
   K.modulo({ nome: 'financeiro', tabelas: { EMPRESTIMOS: 'Empréstimos' }, telas: [{ rota: 'emprestimos', grupo: 'Financeiro', titulo: 'Empréstimos', icone: 'emprestimo', mostrar: tela }] });
 })();
 ;
+/* financeiro_semrede.js */
+/* financeiro_semrede.js — o que este módulo leva para usar sem internet. */
+(function () {
+  'use strict';
+  var K = KHN;
+  K.levar('financeiro', function (h) {
+    return [['financeiro.opcoes'], ['financeiro.resumo'], ['financeiro.emprestimos'], ['financeiro.resultado', h.mes(0)], ['financeiro.resultado', h.mes(-1)]].concat(['RECEBER', 'PAGAR'].reduce(function (r, t) {
+      return r.concat(['ABERTOS', 'PAGOS', 'CANCELADOS'].map(function (v) { return ['financeiro.titulos', Object.assign({ tipo: t, visao: v }, h.mes(0))]; }));
+    }, []));
+  }, function (h, ler) {
+    return ler('financeiro.opcoes').contas.map(function (c) { return ['financeiro.extrato', Object.assign({ contaId: c.id }, h.mes(0))]; }).concat(['RECEBER', 'PAGAR'].reduce(function (r, t) {
+      return r.concat(ler('financeiro.titulos', Object.assign({ tipo: t, visao: 'ABERTOS' }, h.mes(0))).itens.slice(0, 100).map(function (x) { return ['financeiro.titulo', { id: x.id }]; }));
+    }, []));
+  });
+})();
+;
 /* resultado.js */
 /* resultado.js — resultado do período, com estoque e financeiro casados. */
 (function () {
@@ -3757,6 +4354,16 @@ KHN.agenda = (function () {
   K.modulo({ nome: 'contratos', tabelas: { CONTRATOS: 'Mensalidades' }, acoes: { GERAR_COBRANCA: 'Gerou cobrança', ISENTAR: 'Mudou a isenção', REAJUSTAR: 'Reajustou', COBRAR: 'Cobrou', GERAR_LINK: 'Gerou o link', ACEITE_CLIENTE: 'Cliente aceitou' }, telas: [{ rota: 'mensalidades', grupo: 'Financeiro', titulo: 'Mensalidades', icone: 'contrato', mostrar: tela }] });
 })();
 ;
+/* contratos_semrede.js */
+/* contratos_semrede.js — o que este módulo leva para usar sem internet. */
+(function () {
+  'use strict';
+  var K = KHN;
+  K.levar('contratos', function (h) {
+    return [['contratos.listar']];
+  });
+})();
+;
 /* pagamentos.js */
 /* pagamentos.js — recebimentos: quadro usado por outros módulos e tela do período. */
 (function () {
@@ -3802,7 +4409,7 @@ KHN.agenda = (function () {
         })) : null,
         s.pendente && !r.impedimento ? el('div', { class: 'acoes', style: 'justify-content:flex-start' }, K.botao('Registrar pagamento', function () { registrar(entidade, id, r, mudou); })) : null);
     }
-    K.carregar(area, function () { return K.api('pagamentos.obter', { entidade: entidade, id: id }); }, montar, { memoria: false });
+    K.carregar(area, function () { return K.api('pagamentos.obter', { entidade: entidade, id: id }); }, montar, { memoria: false, reserva: true });
     return area;
   }
   K.pagamentos = { quadro: quadro };
@@ -3840,6 +4447,18 @@ KHN.agenda = (function () {
     area.append(K.topo('Pagamentos'), abertos, periodo); tudo();
   }
   K.modulo({ nome: 'pagamentos', tabelas: { PAGAMENTOS: 'Pagamentos' }, telas: [{ rota: 'pagamentos', grupo: 'Financeiro', titulo: 'Pagamentos', icone: 'recebimento', mostrar: tela }] });
+})();
+;
+/* pagamentos_semrede.js */
+/* pagamentos_semrede.js — o que este módulo leva para usar sem internet. */
+(function () {
+  'use strict';
+  var K = KHN;
+  K.levar('pagamentos', function (h) {
+    return [['pagamentos.abertos']].concat(h.mesAteHoje.map(function (p) { return ['pagamentos.listar', p]; }));
+  }, function (h, ler) {
+    return ler('pagamentos.abertos').slice(0, 100).map(function (p) { return ['pagamentos.obter', { entidade: p.entidade, id: p.id }]; });
+  });
 })();
 ;
 /* equipe.js */
@@ -3928,6 +4547,18 @@ KHN.agenda = (function () {
   K.modulo({ nome: 'equipe', tabelas: { EQUIPE_COMISSOES: 'Regras de comissão', EQUIPE: 'Equipe', EQUIPE_AUSENCIAS: 'Ausências', EQUIPE_VALORES: 'Valores da equipe', EQUIPE_ACERTOS: 'Acertos', EQUIPE_DOCUMENTOS: 'Documentos da equipe' }, acoes: { ACERTAR: 'Incluiu no acerto', DESFAZER_ACERTO: 'Retirou do acerto' }, telas: [{ rota: 'equipe', grupo: 'Gestão', titulo: 'Equipe', icone: 'equipe', mostrar: tela }] });
 })();
 ;
+/* equipe_semrede.js */
+/* equipe_semrede.js — o que este módulo leva para usar sem internet. */
+(function () {
+  'use strict';
+  var K = KHN;
+  K.levar('equipe', function (h) {
+    return [['equipe.listar'], ['equipe.comissoes']];
+  }, function (h, ler) {
+    return ler('equipe.listar').map(function (p) { return ['equipe.obter', { id: p.id }]; });
+  });
+})();
+;
 /* prazos.js */
 /* prazos.js — prazos e compromissos; processos em etapas. */
 (function () {
@@ -4010,6 +4641,16 @@ KHN.agenda = (function () {
     function tipo(t) { K.editar({ titulo: t ? t.nome : 'Novo tipo de processo', rota: 'processos.tipoSalvar', acao: 'Salvar tipo', feito: 'Tipo salvo.', aoSalvar: atualizar, valores: t || { ativo: true, dias: '', etapas: [{ nome: '' }] }, antes: t ? el('p', { class: 'vago' }, 'Os processos já abertos mantêm as etapas que tinham.') : null, campos: [{ nome: 'nome', rotulo: 'Nome', obrigatorio: true, limite: 100 }, { nome: 'dias', rotulo: 'Prazo em dias', tipo: 'inteiro', ajuda: 'Em branco: sem prazo padrão.' }, { nome: 'etapas', rotulo: 'Etapas', tipo: 'linhas', ordenar: true, acrescentar: 'Adicionar etapa', colunas: [{ nome: 'nome', rotulo: 'Etapa' }] }].concat(t ? [{ nome: 'ativo', rotulo: 'Em uso', tipo: 'booleano' }] : []) }); }
   }
   K.modulo({ nome: 'prazos', tabelas: { PRAZOS: 'Prazos', PRAZOS_MODELOS: 'Prazos que se repetem', PROCESSOS: 'Processos', PROCESSOS_TIPOS: 'Tipos de processo' }, acoes: { DISPENSAR: 'Dispensou', REABRIR: 'Reabriu', ETAPA: 'Marcou etapa' }, telas: [{ rota: 'prazos', grupo: 'Gestão', titulo: 'Prazos', icone: 'prazo', mostrar: telaPrazos }, { rota: 'processos', grupo: 'Gestão', titulo: 'Processos', icone: 'processo', mostrar: telaProcessos }] });
+})();
+;
+/* prazos_semrede.js */
+/* prazos_semrede.js — o que este módulo leva para usar sem internet. */
+(function () {
+  'use strict';
+  var K = KHN;
+  K.levar('prazos', function (h) {
+    return [['prazos.opcoes'], ['prazos.listar', { visao: 'PENDENTES' }], ['prazos.listar', { visao: 'FEITOS' }], ['processos.listar']];
+  });
 })();
 ;
 /* checklist.js */
@@ -4203,6 +4844,18 @@ KHN.agenda = (function () {
     { rota: 'checklists', manter: function () { K.manter('checklists.listar', { visao: 'ABERTOS' }).then(function (r) { return K.manterVarias('checklists.obter', r.slice(0, 10).map(function (c) { return { id: c.id }; })); }).catch(function () { /* busca ao abrir */ }); }, grupo: 'Conferência', titulo: 'Checklists', icone: 'conferir', mostrar: telaChecklists }, { rota: 'pendencias', grupo: 'Conferência', titulo: 'Pendências', icone: 'pendencia', mostrar: telaPendencias }, { rota: 'checklist-modelos', grupo: 'Conferência', titulo: 'Modelos de checklist', icone: 'modelo', perfis: ['ADMIN'], mostrar: telaModelos }] });
 })();
 ;
+/* checklist_semrede.js */
+/* checklist_semrede.js — o que este módulo leva para usar sem internet. */
+(function () {
+  'use strict';
+  var K = KHN;
+  K.levar('checklist', function (h) {
+    return [['checklists.listar', { visao: 'ABERTOS' }], ['checklists.listar', { visao: 'FEITOS' }], ['checklists.modelos'], ['checklists.opcoes'], ['pendencias.listar', { visao: 'ABERTAS' }], ['pendencias.listar', { visao: 'FEITAS' }]];
+  }, function (h, ler) {
+    return ler('checklists.listar', { visao: 'ABERTOS' }).slice(0, 30).concat(ler('checklists.listar', { visao: 'FEITOS' }).slice(0, 15)).map(function (c) { return ['checklists.obter', { id: c.id }]; });
+  });
+})();
+;
 /* documentos.js */
 /* documentos.js — modelos, preenchimento, emissão em PDF e via assinada. */
 (function () {
@@ -4360,6 +5013,18 @@ KHN.agenda = (function () {
   K.modulo({ nome: 'documentos', tabelas: { DOCUMENTOS: 'Documentos', MODELOS_DOCUMENTO: 'Modelos de documento' }, acoes: { EMITIR: 'Emitiu', ASSINAR: 'Anexou a via assinada' }, telas: [{ rota: 'documentos', grupo: 'Cadastros', titulo: 'Documentos', icone: 'arquivo', mostrar: tela }] });
 })();
 ;
+/* documentos_semrede.js */
+/* documentos_semrede.js — o que este módulo leva para usar sem internet. */
+(function () {
+  'use strict';
+  var K = KHN;
+  K.levar('documentos', function (h) {
+    return [['documentos.listar'], ['modelosDocumento.listar']];
+  }, function (h, ler) {
+    return ler('documentos.listar').slice(0, 40).map(function (d) { return ['documentos.obter', { id: d.id }]; });
+  });
+})();
+;
 /* relatorios.js */
 /* relatorios.js — números do período, montados com os blocos que cada módulo envia. */
 (function () {
@@ -4387,6 +5052,16 @@ KHN.agenda = (function () {
     mes(0);
   }
   K.modulo({ nome: 'relatorios', telas: [{ rota: 'relatorios', grupo: 'Gestão', titulo: 'Relatórios', icone: 'grafico', perfis: ['ADMIN'], mostrar: tela }] });
+})();
+;
+/* relatorios_semrede.js */
+/* relatorios_semrede.js — o que este módulo leva para usar sem internet. */
+(function () {
+  'use strict';
+  var K = KHN;
+  K.levar('relatorios', function (h) {
+    return [['relatorios.periodo', h.mes(0)], ['relatorios.periodo', h.mes(-1)]];
+  });
 })();
 ;
 /* operacoes.js */
@@ -4426,6 +5101,16 @@ KHN.agenda = (function () {
       K.editar({ titulo: o ? o.nome : 'Nova operação', rota: 'operacoes.salvar', acao: 'Salvar operação', feito: 'Operação salva.', campos: campos, valores: o || { estoque: 'NENHUM', financeiro: 'NENHUM', ativo: true }, preparar: function (d) { if (o) { d.codigo = o.codigo; d.uso = o.uso; } if (d.uso !== 'VENDA') d.comissao = false; return d; }, aoSalvar: atualizar });
     }
   } }] });
+})();
+;
+/* operacoes_semrede.js */
+/* operacoes_semrede.js — o que este módulo leva para usar sem internet. */
+(function () {
+  'use strict';
+  var K = KHN;
+  K.levar('operacoes', function (h) {
+    return [['operacoes.listar']];
+  });
 })();
 ;
 /* indicadores.js */
@@ -4518,4 +5203,14 @@ KHN.agenda = (function () {
     });
     if (K.usuario().perfil === 'ADMIN') K.destaques(area);
   } }] });
+})();
+;
+/* inicio_semrede.js */
+/* inicio_semrede.js — o que este módulo leva para usar sem internet. */
+(function () {
+  'use strict';
+  var K = KHN;
+  K.levar('inicio', function (h) {
+    return [['inicio.obter'], ['indicadores.destaques']].concat(['MES', 'MES_PASSADO', 'DIAS_90', 'ANO'].map(function (p) { return ['indicadores.obter', { periodo: p }]; }));
+  });
 })();
