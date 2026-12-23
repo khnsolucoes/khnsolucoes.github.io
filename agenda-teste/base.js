@@ -170,7 +170,7 @@ window.KHN = (function () {
     }
 
     function botaoGoogle(pronto) {
-      var lugar = el('div', {}, el('p', { class: 'vago' }, 'Carregando o login do Google…'));
+      var lugar = el('div', { style: 'color-scheme:light' }, el('p', { class: 'vago' }, 'Carregando o login do Google…')); // sem isto o botão ganha fundo branco no tema escuro
       function falhou() { lugar.replaceChildren(el('p', { class: 'recado', role: 'alert' }, 'O login do Google não carregou. Confira a internet e recarregue a página.')); }
       function desenhar() {
         google.accounts.id.initialize({ client_id: info.login.clientId, callback: function (r) {

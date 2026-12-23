@@ -57,5 +57,7 @@ KHN.agenda = (function () {
     desenharMes(); desenharHoras();
     return el('div', { class: 'pilha escolha' }, cal, horas);
   }
-  return { escolher: escolher, extenso: extenso, longa: longa, somar: somar, duracao: duracao };
+  /** Copia para o Google Agenda etc. sem segurar a tela. Falha aqui é refeita pelo servidor. */
+  function concluir(a) { K.api('agenda.publico.concluir', { protocolo: a.protocolo }).catch(function () { /* a rotina refaz */ }); return a; }
+  return { concluir: concluir, escolher: escolher, extenso: extenso, longa: longa, somar: somar, duracao: duracao };
 })();

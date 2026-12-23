@@ -58,7 +58,7 @@
       var s = r.find(function (x) { return x.id === item.servicoId && x.ativo; });
       if (!s) return K.aviso(item.servicoNome + ' não está disponível para agendamento.', true);
       function horario(min) {
-        var gravar = K.gravador('agenda.reservar');
+        var gravar = A.gravador('agenda.reservar');
         var j = K.janela(item.servicoNome + ' de ' + p.clienteNome, A.horarioComEncaixe({ servicoId: s.id, duracaoMin: min }, 'Agendar', function (d, h, encaixe) {
           return gravar({ servicoId: s.id, duracaoMin: min, data: d, hora: h, encaixe: encaixe, clienteId: p.clienteId, pacoteClienteId: p.id }).then(function (a) { j.fechar(); K.aviso('Sessão agendada para ' + data(a.data) + ' às ' + a.horaInicio + '.'); feito(); });
         }, hoje()));

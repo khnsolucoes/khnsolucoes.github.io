@@ -3,7 +3,7 @@
   'use strict';
   var K = KHN, A = K.agenda, el = K.el, M = window.MARCA;
   var catalogo, dias, reservar, S, corpo;
-  function limpar() { S = { servico: null, opcao: null, data: '', hora: '', cliente: {}, resultado: null }; dias = null; reservar = K.gravador('agenda.publico.reservar'); }
+  function limpar() { S = { servico: null, opcao: null, data: '', hora: '', cliente: {}, resultado: null }; dias = null; var gravar = K.gravador('agenda.publico.reservar'); reservar = function (d) { return gravar(d).then(function (r) { return r.concluir ? A.concluir(r) : r; }); }; }
 
   function dinheiro(v) { return v ? K.formato.dinheiro(v).replace(/,00$/, '') : 'Valor a combinar'; }
   function whatsapp(texto) { return M.contatos.whatsapp ? 'https://wa.me/' + M.contatos.whatsapp + (texto ? '?text=' + encodeURIComponent(texto) : '') : ''; }

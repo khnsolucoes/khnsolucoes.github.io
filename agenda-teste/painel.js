@@ -6,6 +6,9 @@
   var DIAS = ['Domingo', 'Segunda', 'Terça', 'Quarta', 'Quinta', 'Sexta', 'Sábado'];
   var diaAberto = '';
   function iso(d) { return d.toLocaleDateString('sv-SE', { timeZone: window.MARCA.fuso }); }
+  /** Gravação da agenda: o que puder ficar para depois é pedido em seguida. */
+  function gravadorAgenda(acao) { var g = K.gravador(acao); return function (d) { return g(d).then(function (r) { return K.info().modulos.indexOf('agendagoogle') >= 0 ? A.concluir(r) : r; }); }; }
+  A.gravador = gravadorAgenda;
   function curta(d) { return A.extenso(d, { day: '2-digit', month: '2-digit' }); }
   function quando(a) { return A.longa(a.data) + ', das ' + a.horaInicio + ' às ' + a.horaFim; }
   function domingo(d) { return A.somar(d, -new Date(d + 'T12:00:00Z').getUTCDay()); }
@@ -96,7 +99,7 @@
       ], { acao: 'Escolher o horário', enviar: function (d) {
         var c = porTexto[d.cliente];
         if (!c && !d.whatsapp) { var e = new Error('WhatsApp do cliente novo: preencha para cadastrar ' + d.cliente + '.'); e.codigo = 'VALIDACAO'; throw e; }
-        var gravar = K.gravador('agenda.reservar'), p = d.servico.split(':'), pedido = { servicoId: p[0], duracaoMin: Number(p[1]), de: dia };
+        var gravar = gravadorAgenda('agenda.reservar'), p = d.servico.split(':'), pedido = { servicoId: p[0], duracaoMin: Number(p[1]), de: dia };
         j.fechar();
         var j2 = K.janela('Horário para ' + (c ? c.nome : d.cliente), horarioComEncaixe(pedido, 'Agendar', function (data, hora, encaixe) {
           return gravar({ servicoId: pedido.servicoId, duracaoMin: pedido.duracaoMin, data: data, hora: hora, encaixe: encaixe, observacoes: d.observacoes, clienteId: c ? c.id : '', cliente: c ? null : { nome: d.cliente, whatsapp: d.whatsapp } })
@@ -111,7 +114,7 @@
   }
 
   function detalhes(a, abrirDia) {
-    var situar = K.gravador('agenda.situacao'), anotar = K.gravador('agenda.observacoes'), passado = a.data <= iso(new Date()), j;
+    var situar = gravadorAgenda('agenda.situacao'), anotar = K.gravador('agenda.observacoes'), passado = a.data <= iso(new Date()), j;
     function mudar(situacao, texto, desconta) { return function (ev) { K.ocupar(ev.currentTarget, function () { return situar({ id: a.id, situacao: situacao, desconta: desconta }).then(function () { j.fechar(); K.aviso(texto); abrirDia(a.data, true); }).catch(function (e) { K.aviso(e.message, true); }); }); }; }
     function faltaNoPacote() {
       j.fechar();
@@ -133,13 +136,13 @@
   }
 
   function reagendar(a, abrirDia) {
-    var gravar = K.gravador('agenda.reagendar');
+    var gravar = gravadorAgenda('agenda.reagendar');
     var j = K.janela('Reagendar ' + a.clienteNome, [el('p', { class: 'vago' }, 'Hoje marcado para ' + quando(a) + '.')].concat(horarioComEncaixe({ servicoId: a.servicoId, duracaoMin: a.duracaoMin, ignorar: a.id }, 'Reagendar', function (data, hora, encaixe) {
       return gravar({ id: a.id, data: data, hora: hora, encaixe: encaixe }).then(function (n) { j.fechar(); K.aviso('Reagendado para ' + curta(n.data) + ' às ' + n.horaInicio + '.'); abrirDia(n.data, true); });
     }, a.data)));
   }
   function cancelar(a, abrirDia) {
-    var gravar = K.gravador('agenda.cancelar');
+    var gravar = gravadorAgenda('agenda.cancelar');
     var j = K.janela('Cancelar atendimento', [el('p', {}, a.clienteNome + ', ' + quando(a) + '. O horário volta a ficar livre.'),
       K.formulario([{ nome: 'motivo', rotulo: 'Motivo', limite: 300 }], { acao: 'Cancelar atendimento', enviar: function (d) { return gravar({ id: a.id, motivo: d.motivo }).then(function () { j.fechar(); K.aviso('Atendimento cancelado.'); abrirDia(a.data, true); }); } })]);
   }
