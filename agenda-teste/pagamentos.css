@@ -1,9 +1,0 @@
-/* pagamentos.css */
-.pagamento { padding-top: 1.125rem; border-top: 1px solid var(--linha); }
-.pagamento-topo { display: flex; align-items: center; gap: .75rem; }
-.pagos { list-style: none; margin: 0; padding: 0; }
-.pagos li { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: .5rem 0; }
-.pagos li + li { border-top: 1px solid var(--linha); }
-.pagos small, .total small { display: block; font-size: .9375rem; font-weight: 400; color: var(--suave); }
-.total { font-size: 1.5rem; font-weight: 680; font-variant-numeric: tabular-nums; margin-bottom: .75rem; }
-.estorno { color: var(--erro); }
