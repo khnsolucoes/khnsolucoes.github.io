@@ -178,31 +178,33 @@ window.KHN = (function () {
   /**
    * Tela já vista abre na hora com a última leitura e confere com o servidor em seguida. carregar() mostra que está conferindo e troca o que mudou.
    * - Fica só na memória da página: recarregar, sair ou trocar de pessoa apaga tudo.
-   * - O servidor diz as tabelas que cada rota leu ou gravou; uma gravação apaga as leituras que ela pode ter mudado.
+   * - O servidor diz as tabelas que cada rota leu ou gravou; uma gravação tira de uso as leituras que ela pode ter mudado.
+   * - Leitura fora de uso (velha) só aparece se a rede faltar, com a hora dela à vista.
    * - Leitura que começou antes de uma gravação terminar não é guardada.
    */
   var LEMBRAR_MS = 30 * 60000, FRESCO_MS = 10000, LEMBRAR_TAMANHO = 8e6;
   var lidas = {}, escritas = 0, leitura = null, adiantadas = {}, repor = [], reposicao = null;
   function chaveDe(acao, dados) { return acao + ' ' + JSON.stringify(dados || {}); }
-  function lembrada(k) { var m = lidas[k]; return m && Date.now() - m.quando < LEMBRAR_MS && m.dia === hoje() ? m : null; }
+  function lembrada(k) { var m = lidas[k]; return m && !m.velha && Date.now() - m.quando < LEMBRAR_MS && m.dia === hoje() ? m : null; }
   function lembrar(k, r, antes, inicio) {
     if (!r || !r.ok || !r.lidas || !r.lidas.length || antes !== escritas) return;
-    lidas[k] = { texto: JSON.stringify(r.dados), tabelas: r.lidas, quando: inicio, dia: hoje() };
+    lidas[k] = { texto: JSON.stringify(r.dados), tabelas: r.lidas, quando: inicio, dia: hoje(), vista: !!(lidas[k] && lidas[k].vista) };
     var ks = Object.keys(lidas).sort(function (a, b) { return lidas[b].quando - lidas[a].quando; }), soma = 0;
     ks.forEach(function (x) { soma += lidas[x].texto.length; if (soma > LEMBRAR_TAMANHO) delete lidas[x]; });
   }
-  /** Sem lista de tabelas, não se sabe o que mudou: apaga tudo. */
+  /** Sem lista de tabelas, não se sabe o que mudou: nenhuma vale mais como atual. */
   function esquecer(tabelas) {
     Object.keys(lidas).forEach(function (k) {
       if (tabelas && !lidas[k].tabelas.some(function (t) { return tabelas.indexOf(t) >= 0; })) return;
-      repor = [{ k: k, quando: lidas[k].quando }].concat(repor.filter(function (x) { return x.k !== k; })); delete lidas[k];
+      if (!lidas[k].velha && lidas[k].vista) repor = [{ k: k, quando: lidas[k].quando }].concat(repor.filter(function (x) { return x.k !== k; }));
+      lidas[k].velha = true;
     });
     clearTimeout(reposicao); if (repor.length) reposicao = setTimeout(reler, 3000);
   }
   /** Depois de gravar, busca de novo as últimas telas vistas, para voltar a elas sem espera. Se falhar, a tela busca ao abrir. */
   function reler() {
     var l = repor.sort(function (a, b) { return b.quando - a.quando; }).slice(0, 3); repor = [];
-    if (!document.hidden) l.forEach(function (x) { if (!lidas[x.k]) { var i = x.k.indexOf(' '); emSilencio(x.k.slice(0, i), JSON.parse(x.k.slice(i + 1))).catch(function () { /* busca ao abrir */ }); } });
+    if (!document.hidden) l.forEach(function (x) { if (!lembrada(x.k)) { var i = x.k.indexOf(' '); emSilencio(x.k.slice(0, i), JSON.parse(x.k.slice(i + 1))).catch(function () { /* busca ao abrir */ }); } });
   }
   /** Leitura que ninguém está esperando: não abre o login nem mostra erro. */
   function emSilencio(acao, dados) {
@@ -213,16 +215,32 @@ window.KHN = (function () {
   function lerLembrando(c, acao, dados) {
     var k = chaveDe(acao, dados), m = lembrada(k), a = adiantadas[k];
     if (a) { delete adiantadas[k]; return a.catch(function () { return chamar(acao, dados, null, k); }); }
-    if (!m) return chamar(acao, dados, null, k);
+    if (lidas[k]) lidas[k].vista = true;
+    if (!m || c.espera) return comReserva(c, k, chamar(acao, dados, null, k)).then(function (r) { if (lidas[k]) lidas[k].vista = true; return r; });
     if (Date.now() - m.quando > FRESCO_MS) { c.conferir.push({ acao: acao, dados: dados, k: k, texto: m.texto }); c.desde = Math.min(c.desde, m.quando); }
     return Promise.resolve(JSON.parse(m.texto));
   }
+  /** Sem resposta, vale a última leitura desta página, mesmo velha: a tela diz de que hora ela é. Com reserva à mão, não espera 45 segundos. */
+  function comReserva(c, k, pedido) {
+    if (!lidas[k] || c.espera === 'sempre') return pedido;
+    return new Promise(function (sim, nao) { var t = setTimeout(function () { nao(falha('REDE', SEM_REDE)); }, 12000); pedido.then(sim, nao).finally(function () { clearTimeout(t); }); }).catch(function (e) {
+      if (e.codigo !== 'REDE' || !lidas[k]) throw e;
+      c.semRede = Math.min(c.semRede || Infinity, lidas[k].quando);
+      return JSON.parse(lidas[k].texto);
+    });
+  }
+  /** Deixa uma leitura pronta no aparelho para quando faltar internet. → Promise(dados) */
+  function manter(acao, dados) { var m = lembrada(chaveDe(acao, dados)); return m ? Promise.resolve(JSON.parse(m.texto)) : emSilencio(acao, dados || {}); }
+  /** Uma de cada vez, para não disputar o servidor com quem está usando. Falha não interrompe. */
+  function manterVarias(acao, listaDados) { return listaDados.reduce(function (p, d) { return p.then(function () { return manter(acao, d); }).catch(function () { /* fica sem esta */ }); }, Promise.resolve()); }
+
   /** → Promise(true) se alguma leitura mostrada na tela não é mais a do servidor. */
   function conferir(c) {
     function uma(x, vezes) {
+      var antes = lidas[x.k];
       return chamar(x.acao, x.dados, null, x.k).then(function () {
         var m = lidas[x.k];
-        if (m) return m.texto !== x.texto;
+        if (m && m !== antes && !m.velha) return m.texto !== x.texto;
         return vezes > 1 ? uma(x, vezes - 1) : true; // houve gravação no meio: o que veio pode ser de antes dela
       });
     }
@@ -577,10 +595,11 @@ window.KHN = (function () {
   /**
    * Busca e desenha, com espera e erro recuperável. Resposta que chega depois da troca de tela é ignorada.
    * Se a leitura já foi feita há pouco, mostra na hora e confere com o servidor. op.memoria: false espera sempre o servidor:
-   * é o caso de formulário que ocupa a tela, contagem, preenchimento, caixa e escolha de horário.
+   * é o caso de formulário que ocupa a tela, contagem, preenchimento, caixa e escolha de horário. Com op.reserva: true, se a rede faltar mostra a última leitura.
+   * desenhar(dados, { semRede }) recebe a hora da leitura quando ela veio da reserva.
    */
   function carregar(area, buscar, desenhar, op) {
-    var minha = area.dataset.visita, vez = 0, mexeu = false, lembra = !(op && op.memoria === false);
+    var minha = area.dataset.visita, vez = 0, mexeu = false, espera = op && op.memoria === false ? op.reserva ? 'reserva' : 'sempre' : '';
     var lugar = el('div', {}, el('div', { class: 'quadro', role: 'status', 'aria-label': 'Carregando' }, el('div', { class: 'espera' }), el('div', { class: 'espera' }), el('div', { class: 'espera' })));
     area.append(lugar);
     ['input', 'change'].forEach(function (n) { lugar.addEventListener(n, function () { mexeu = true; }); });
@@ -590,14 +609,19 @@ window.KHN = (function () {
       lugar.replaceChildren(el('div', { class: 'quadro estado' }, el('h2', {}, 'Não foi possível carregar'), el('p', {}, e.codigo ? e.message : 'Ocorreu um erro ao montar esta tela.'), botao('Tentar novamente', ir)));
     }
     function ir() {
-      var n = ++vez, c = lembra ? { conferir: [], desde: Infinity } : null;
+      var n = ++vez, c = { conferir: [], desde: Infinity, espera: espera, semRede: 0 };
       return Promise.resolve().then(function () { leitura = c; try { return buscar(); } finally { leitura = null; } }).then(function (r) {
         if (!vale(n)) return;
-        lugar.replaceChildren(desenhar(r)); mexeu = false;
-        if (c && c.conferir.length) confirmarLeitura(c, n);
+        lugar.replaceChildren(desenhar(r, c)); mexeu = false;
+        if (c.semRede) semConferir(c.semRede, n); else if (c.conferir.length) confirmarLeitura(c, n);
       }).catch(function (e) { if (vale(n)) erro(e); });
     }
     function faixa(texto, acao) { lugar.prepend(el('div', { class: 'recado alerta novidade', role: 'status' }, el('span', {}, texto), botao(acao, ir, 'liso'))); }
+    function semConferir(quando, n) {
+      var d = new Date(quando), dia = d.toLocaleDateString('sv-SE', { timeZone: MARCA.fuso });
+      faixa('Não deu para conferir com o servidor. Estes dados são ' + (dia === hoje() ? '' : 'de ' + formato.data(dia) + ', ') + 'das ' + d.toLocaleTimeString('pt-BR', { timeZone: MARCA.fuso, hour: '2-digit', minute: '2-digit' }) + '.', 'Tentar de novo');
+      addEventListener('online', function () { if (vale(n) && lugar.isConnected && !mexeu) ir(); }, { once: true });
+    }
     /** Troca sozinha só o que a pessoa ainda não tocou; depois disso avisa e deixa a escolha com ela. */
     function confirmarLeitura(c, n) {
       var selo = el('div', { class: 'conferindo', role: 'status' }, 'Conferindo…'), dono = lugar.closest('dialog');
@@ -612,8 +636,8 @@ window.KHN = (function () {
         return ir().then(function () { var x = id && lugar.querySelector('[data-id="' + CSS.escape(id) + '"]'); if (x) x.focus({ preventScroll: true }); });
       }, function (e) {
         if (!aqui()) return;
-        if (['REDE', 'INTERNO', 'INDISPONIVEL'].indexOf(e.codigo) >= 0) return faixa('Não deu para conferir com o servidor. Estes dados são das ' + new Date(c.desde).toLocaleTimeString('pt-BR', { timeZone: MARCA.fuso, hour: '2-digit', minute: '2-digit' }) + '.', 'Tentar de novo');
-        esquecer(); erro(e); // perdeu a permissão, ou o registro não existe mais
+        if (['REDE', 'INTERNO', 'INDISPONIVEL'].indexOf(e.codigo) >= 0) return semConferir(c.desde, n);
+        lidas = {}; erro(e); // perdeu a permissão, ou o registro não existe mais
       }).catch(erro);
     }
     ir();
@@ -960,7 +984,7 @@ window.KHN = (function () {
     var p = rotaPublica(); if (p) abrirPublica(p); else paginas[paginaAtual()]();
   }
   /** Na demonstração não há o que recarregar: abre o painel de novo com o que mudou. */
-  function reabrir() { esquecer(); enviar({ acao: 'publico.info' }).then(resultado).then(function (i) { info = i; return api('sessao.obter'); }).then(function (u) { usuario = u; montarEstrutura(); navegar(); }); }
+  function reabrir() { lidas = {}; enviar({ acao: 'publico.info' }).then(resultado).then(function (i) { info = i; return api('sessao.obter'); }).then(function (u) { usuario = u; montarEstrutura(); navegar(); }); }
   function irPainel() { if (paginas.painel && CFG.enviar) abrirPagina('painel'); else location.replace('painel/'); }
 
   function partir() {
@@ -976,6 +1000,7 @@ window.KHN = (function () {
       return sessao.existe() ? null : sessao.entrar();
     }).then(function () { return adiantada; }).then(function (u) { return u || api('sessao.obter'); }).then(function (u) {
       usuario = u; montarEstrutura(); navegar();
+      setTimeout(function () { permitidas().forEach(function (t) { if (t.manter) t.manter(); }); }, 4000); // o que precisa funcionar sem internet
     }).catch(function (e) {
       if (!e.codigo) console.error(e);
       app.replaceChildren(el('div', { class: 'estado', style: 'padding-top:25vh' }, el('h1', {}, e.codigo === 'SEM_PERMISSAO' ? 'Acesso não liberado' : 'Não foi possível abrir o sistema'), el('p', {}, e.codigo ? e.message : 'Recarregue a página para tentar de novo.'),
@@ -988,7 +1013,7 @@ window.KHN = (function () {
   document.addEventListener('DOMContentLoaded', iniciar);
 
   return { endereco: endereco, mudarEndereco: mudarEndereco, publica: publica, linkPublico: linkPublico, verPublico: verPublico, campoArquivo: campoArquivo, lerArquivo: lerArquivo, hoje: hoje, numero: numero, lerNumero: lerNumero, whatsapp: whatsapp, baixar: baixar, detalhe: detalhe, executar: executar, pedirMotivo: pedirMotivo, fichas: fichas, etiqueta: etiqueta, el: el, icone: icone, botao: botao, ocupar: ocupar, formato: formato, api: api, gravador: gravador, aviso: aviso, janela: janela, confirmar: confirmar,
-    formulario: formulario, editar: editar, lista: lista, registros: registros, topo: topo, carregar: carregar, recarregar: recarregar, modulo: modulo, ativo: ativo, pode: pode, ajuste: ajuste, termo: termo, irPainel: irPainel, parte: parte, partes: partes, marca: marca, botaoIcone: botaoIcone, linkPrivacidade: linkPrivacidade, faixaDemo: faixaDemo, nomeTabela: nomeTabela,
+    formulario: formulario, editar: editar, lista: lista, registros: registros, topo: topo, carregar: carregar, manter: manter, manterVarias: manterVarias, recarregar: recarregar, modulo: modulo, ativo: ativo, pode: pode, ajuste: ajuste, termo: termo, irPainel: irPainel, parte: parte, partes: partes, marca: marca, botaoIcone: botaoIcone, linkPrivacidade: linkPrivacidade, faixaDemo: faixaDemo, nomeTabela: nomeTabela,
     portal: function (abrir, m) { paginas.portal = abrir; portalModulo = m; }, paginaAtual: paginaAtual, usuario: function () { return usuario; }, info: function () { return info; } };
 })();
 ;
