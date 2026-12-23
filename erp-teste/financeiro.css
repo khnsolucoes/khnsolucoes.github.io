@@ -1,0 +1,12 @@
+/* financeiro.css */
+.relatorios-caixa { display: grid; gap: 2.5rem; }
+
+.cobranca-pix { display: grid; grid-template-columns: 9rem 1fr; gap: 1.25rem; align-items: center; } .cobranca-pix .botao { justify-self: start; }
+@media (max-width: 30rem) { .cobranca-pix { grid-template-columns: 1fr; } }
+
+.resultado-lados { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 24rem), 1fr)); gap: 1.25rem; align-items: start; } .resultado-lados .painel { max-width: none; } .resultado-lados h2 { margin: 0; }
+.resultado li > span:last-child, .resultado summary > span:last-child { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.resultado .soma { font-weight: 680; } .resultado .soma + li { border-top: 1px solid var(--linha); } .resultado .com-partes { display: block; }
+.resultado summary, .pendencia summary { display: flex; justify-content: space-between; gap: 1rem; cursor: pointer; list-style: none; } .resultado summary::-webkit-details-marker, .pendencia summary::-webkit-details-marker { display: none; }
+.resultado summary > span:first-child::after, .pendencia summary > span:first-child::after { content: ''; display: inline-block; width: .45em; height: .45em; margin: 0 0 .15em .5em; border-right: 2px solid; border-bottom: 2px solid; transform: rotate(45deg); } details[open] > summary > span:first-child::after { transform: rotate(-135deg); margin-bottom: -.05em; }
+.resultado details .pagos { padding-left: 1rem; color: var(--suave); } .pendencia + .pendencia { border-top: 1px solid var(--linha); padding-top: 1rem; } .pendencia ul { margin: .5rem 0; padding-left: 1.25rem; }

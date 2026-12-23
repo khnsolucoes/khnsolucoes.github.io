@@ -1,0 +1,38 @@
+/* inicio.css */
+.inicio-painel { display: grid; gap: 2rem; }
+.numeros.painel { max-width: none; }
+.atencao { list-style: none; margin: 0; padding: 0; }
+.atencao li + li { border-top: 1px solid var(--linha); }
+.atencao a { display: flex; align-items: center; justify-content: space-between; gap: 1rem; min-height: 3.25rem; padding: .5rem 1.125rem; color: var(--texto); text-decoration: none; }
+.atencao a:hover { background: var(--relevo); }
+.atencao .grave { font-weight: 650; color: var(--erro); }
+
+/* Indicadores */
+.destaques { margin-top: 2rem; }
+.destaques .secao-topo a { min-height: 1.75rem; }
+.indicadores { display: grid; grid-template-columns: repeat(auto-fill, minmax(11.5rem, 1fr)); gap: 1.5rem; margin: 0; max-width: none; }
+.indicador { display: grid; gap: .25rem; align-content: start; min-width: 0; }
+.indicador dt { color: var(--suave); } .indicador dd { margin: 0; font-size: 1.5rem; font-weight: 680; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.indicador dd.sem { font-size: 1.125rem; font-weight: 500; color: var(--suave); line-height: 2.25rem; } .indicador dd.grave { color: var(--erro); }
+.indicador .nota { font-size: .9375rem; font-weight: 400; color: var(--suave); }
+.mudanca strong { font-weight: 650; } .mudanca .bom { color: var(--certo); } .mudanca .ruim { color: var(--erro); }
+.seta { display: inline-block; width: 0; height: 0; margin-right: .375rem; border-inline: .3125rem solid transparent; vertical-align: .0625rem; }
+.seta.sobe { border-bottom: .4375rem solid currentColor; } .seta.desce { border-top: .4375rem solid currentColor; }
+.bloco-ind .quadro.painel { max-width: none; display: grid; gap: 2rem; }
+.escolha-periodo { display: inline-flex; flex-wrap: wrap; gap: .25rem; padding: .25rem; margin-bottom: 1rem; border-radius: .75rem; background: var(--relevo); }
+.escolha-periodo button { min-height: 2.5rem; padding: .25rem 1rem; border: 0; border-radius: .5rem; background: none; color: var(--texto); font: inherit; cursor: pointer; }
+.escolha-periodo button[aria-pressed="true"] { background: var(--folha); font-weight: 650; box-shadow: 0 1px 3px rgb(20 28 40 / .18); }
+@media (max-width: 30rem) { .escolha-periodo { display: flex; flex-wrap: nowrap; gap: 0; } .escolha-periodo button { flex: 1 1 auto; padding-inline: .25rem; font-size: .875rem; white-space: nowrap; } }
+.graficos { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr)); gap: 2rem; }
+.grafico { margin: 0; } .grafico figcaption, .ranking h3 { margin-bottom: .75rem; font-size: 1rem; font-weight: 650; }
+.colunas { list-style: none; display: flex; margin: 0; padding: 0; }
+.colunas li { position: relative; flex: 1 1 0; min-width: 0; text-align: center; border-radius: .375rem; }
+.colunas .cima, .colunas .baixo { display: flex; flex-direction: column; align-items: center; } .colunas .cima { justify-content: flex-end; border-bottom: 1px solid var(--borda-campo); }
+.coluna { width: 1.5rem; max-width: 60%; background: var(--acento); } .cima .coluna { border-radius: .25rem .25rem 0 0; } .baixo .coluna { border-radius: 0 0 .25rem .25rem; }
+.colunas li:hover .coluna, .colunas li:focus-visible .coluna { opacity: .8; }
+.colunas .rotulo { font-size: .8125rem; line-height: 1.5rem; white-space: nowrap; font-variant-numeric: tabular-nums; } .colunas .mes { display: block; padding-top: .25rem; font-size: .875rem; color: var(--suave); }
+.colunas .dica { display: none; position: absolute; z-index: 3; left: 50%; bottom: 100%; transform: translateX(-50%); padding: .25rem .625rem; border-radius: .5rem; background: #1b222c; color: #fff; font-size: .875rem; white-space: nowrap; pointer-events: none; }
+.colunas li:hover .dica, .colunas li:focus-visible .dica { display: block; } .colunas li:first-child .dica { left: 0; transform: none; } .colunas li:last-child .dica { left: auto; right: 0; transform: none; }
+.ranking ol { list-style: none; margin: 0; padding: 0; display: grid; gap: .75rem; max-width: 40rem; }
+.ranking li { display: grid; grid-template-columns: 1fr auto; gap: .125rem 1rem; } .ranking .nome { min-width: 0; overflow-wrap: anywhere; } .ranking .quanto { font-variant-numeric: tabular-nums; }
+.ranking .faixa { grid-column: 1 / -1; justify-self: start; height: .375rem; border-radius: 0 .25rem .25rem 0; background: var(--acento); }

@@ -1,0 +1,81 @@
+/* visitas_reservas.js — pedido, preço, confirmação e acompanhamento de cada reserva. */
+(function () {
+  'use strict';
+  var K = KHN, el = K.el, dinheiro = K.formato.dinheiro, data = K.formato.data, SEMANA = ['Domingo', 'Segunda', 'Terça', 'Quarta', 'Quinta', 'Sexta', 'Sábado'];
+  var SIT = { AGUARDANDO: ['A confirmar', 'alerta'], CONFIRMADA: ['Confirmada', 'certo'], CONCLUIDA: ['Concluída', ''], CANCELADA: ['Cancelada', ''] };
+  function pode() { return K.pode('visitas', 'EDITAR'); }
+  function etiqueta(r) { return K.etiqueta(SIT[r.situacao][0], SIT[r.situacao][1]); }
+  function comOpcoes(fn) { return function (ev) { K.ocupar(ev && ev.currentTarget || el('button'), function () { return K.api('reservas.opcoes').then(fn).catch(function (e) { K.aviso(e.message, true); }); }); }; }
+  function externo(texto, href, classe) { return el('a', { class: 'botao ' + (classe || ''), href: href, target: '_blank', rel: 'noopener' }, texto); }
+  function conta(c, combinado) { return el('ul', { class: 'pagos conta-reserva' }, c.linhas.map(function (l) { return el('li', {}, el('span', {}, l.texto, el('small', {}, l.detalhe)), el('span', {}, dinheiro(l.total))); }), combinado !== null && combinado !== undefined && combinado !== c.soma ? el('li', {}, el('span', {}, 'Valor combinado', el('small', {}, 'No lugar da conta acima')), el('span', {}, dinheiro(combinado))) : null, el('li', { class: 'soma' }, el('strong', {}, 'Total'), el('strong', {}, dinheiro(c.total)))); }
+  /** Horário ocupado ou sem vaga não é erro definitivo: a pessoa pode insistir. */
+  function insistir(gravar, dados) { return gravar(dados).catch(function (e) { if (!/já ocupado|não tem vaga/.test(e.message)) throw e; return K.confirmar('Marcar mesmo assim?', e.message, 'Marcar mesmo assim').then(function (sim) { if (!sim) throw e; return gravar(Object.assign({}, dados, { encaixe: true })); }); }); }
+
+  function tela(area) {
+    var itens = [], filtro = 'ATIVAS', lugar = el('div'), FILTROS = [['ATIVAS', 'Em andamento'], ['CONCLUIDA', 'Concluídas'], ['CANCELADA', 'Canceladas']];
+    var abas = el('div', { class: 'abas', role: 'group', 'aria-label': 'Mostrar' }, FILTROS.map(function (f) { return el('button', { type: 'button', 'aria-pressed': String(f[0] === filtro), onclick: function (ev) { filtro = f[0]; abas.querySelectorAll('button').forEach(function (b) { b.setAttribute('aria-pressed', String(b === ev.currentTarget)); }); desenhar(); } }, f[1]); }));
+    area.append(K.topo('Reservas', '', pode() ? K.botao('Nova reserva', comOpcoes(tutor), 'principal') : null), abas);
+    K.carregar(area, function () { return K.api('reservas.listar'); }, function (r) { itens = r; desenhar(); return lugar; });
+    function desenhar() {
+      var ativas = filtro === 'ATIVAS';
+      lugar.replaceChildren(K.lista({ itens: itens.filter(function (r) { return ativas ? r.situacao === 'AGUARDANDO' || r.situacao === 'CONFIRMADA' : r.situacao === filtro; }).sort(function (a, b) { return (a.de < b.de ? -1 : a.de > b.de ? 1 : 0) * (ativas ? 1 : -1); }), nome: ['reserva', 'reservas'], buscar: true, aoAbrir: function (r) { abrir(r.id); }, vazio: { titulo: ativas ? 'Nenhuma reserva em andamento' : 'Nada aqui', texto: ativas ? 'Informe o período, os horários e os animais: o sistema calcula o total e cria as visitas.' : 'As reservas encerradas aparecem nesta lista.', acao: ativas && pode() ? { texto: 'Nova reserva', fn: comOpcoes(tutor) } : null }, colunas: [
+        { rotulo: 'Animais', valor: function (r) { return K.visita.nomes(r.animais); } }, { rotulo: 'Tutor', valor: function (r) { return r.clienteNome; } }, { rotulo: 'Período', curto: true, valor: function (r) { return data(r.de) + (r.ate !== r.de ? ' a ' + data(r.ate) : ''); } }, { rotulo: 'O que é', valor: function (r) { return r.tipo === 'HOSPEDAGEM' ? 'Hospedagem, ' + r.espacoNome : 'Visitas às ' + r.horarios.join(' e '); } }, { rotulo: 'Feitas', numero: true, valor: function (r) { return r.marcadas ? r.feitas + ' de ' + r.marcadas : ''; } }, { rotulo: 'Total', numero: true, valor: function (r) { return dinheiro(r.total); } }, { rotulo: 'Situação', valor: function (r) { return el('span', { class: 'etiquetas' }, etiqueta(r), r.chave === 'RECEBIDA' ? K.etiqueta('Com chave') : null); } }] }));
+    }
+    function trocar(r) { itens = itens.filter(function (x) { return x.id !== r.id; }).concat(r); desenhar(); }
+
+    /* Primeiro o tutor: os animais dele vêm em seguida. */
+    function tutor(o) {
+      if (!o.tutores.length) return K.aviso('Cadastre o tutor antes, em ' + K.termo('Clientes') + '.', true);
+      var j, f = K.formulario([{ nome: 'clienteId', rotulo: 'Tutor', tipo: 'busca', obrigatorio: true, itens: o.tutores.map(function (t) { return { id: t.id, nome: t.nome, detalhe: K.formato.telefone(t.whatsapp) }; }) }], { acao: 'Continuar', enviar: function (d) {
+        var t = o.tutores.find(function (x) { return x.id === d.clienteId; }); if (!t.animais.length) { var e = new Error('Tutor: cadastre antes os animais de ' + t.nome + ', em Animais.'); e.codigo = 'VALIDACAO'; throw e; } j.fechar(); formulario(o, t);
+      } }); j = K.janela('Nova reserva', f);
+    }
+    function formulario(o, t, r, feito) {
+      if (!r && o.hospedagem && !o.espacos.length) K.aviso('Para hospedar, cadastre antes um espaço em Hospedagem.');
+      var resumo = el('div', { 'aria-live': 'polite' }), tempo, vez = 0, f, visitaSo = function (d) { return d.tipo !== 'HOSPEDAGEM'; }, hospSo = function (d) { return d.tipo === 'HOSPEDAGEM'; };
+      function preparar(d) { d.clienteId = t.id; if (r) d.id = r.id; if (!d.tipo) d.tipo = 'VISITA'; d.dias = (d.dias || []).map(Number); d.horarios = d.horarios.map(function (h) { return h.hora; }); delete d.resumo; return d; }
+      function calcular() {
+        clearTimeout(tempo); tempo = setTimeout(function () {
+          if (!f.isConnected) return; var d = preparar(f.ler()), minha = ++vez;
+          if (!d.animais.length || !d.de || !d.ate || d.tipo === 'VISITA' && !d.horarios.filter(Boolean).length || d.tipo === 'HOSPEDAGEM' && !d.espacoId) return resumo.replaceChildren(el('p', { class: 'vago' }, 'Preencha o período para ver o total.'));
+          K.api('reservas.calcular', d).then(function (c) { if (minha === vez) resumo.replaceChildren(conta(c, K.lerNumero(d.combinado) || d.combinado === '0' ? c.total : null)); }).catch(function (e) { if (minha === vez) resumo.replaceChildren(el('p', { class: 'vago' }, e.message)); });
+        }, 500);
+      }
+      var gravar = K.gravador('reservas.salvar'), j;
+      f = K.formulario((o.hospedagem ? [{ nome: 'tipo', rotulo: 'O que é', obrigatorio: true, opcoes: [{ valor: 'VISITA', rotulo: 'Visitas na casa do tutor' }, { valor: 'HOSPEDAGEM', rotulo: 'Hospedagem no nosso espaço' }] }] : []).concat([{ nome: 'animais', rotulo: 'Animais', tipo: 'marcas', opcoes: t.animais.map(function (a) { return { valor: a.id, rotulo: a.nome }; }) }, { nome: 'de', rotulo: 'De', tipo: 'data', meia: true, obrigatorio: true }, { nome: 'ate', rotulo: 'Até', tipo: 'data', meia: true, obrigatorio: true },
+        { nome: 'horarios', rotulo: 'Horários', tipo: 'linhas', acrescentar: 'Adicionar horário', ajuda: 'Uma visita em cada horário, todos os dias.', quando: visitaSo, colunas: [{ nome: 'hora', rotulo: 'Hora', tipo: 'hora' }] }, { nome: 'duracaoMin', rotulo: 'Duração (minutos)', tipo: 'inteiro', meia: true, obrigatorio: true, quando: visitaSo }], o.usaKm ? [{ nome: 'km', rotulo: 'Km rodados por visita', tipo: 'numero', meia: true, quando: visitaSo }] : [],
+        [{ nome: 'dias', rotulo: 'Dias da semana', tipo: 'marcas', ajuda: 'Nenhum marcado: todos os dias.', opcoes: SEMANA.map(function (s, n) { return { valor: String(n), rotulo: s }; }), quando: visitaSo }], o.hospedagem ? [{ nome: 'espacoId', rotulo: 'Espaço', obrigatorio: true, opcoes: o.espacos.map(function (e) { return { valor: e.id, rotulo: e.nome + ', ' + e.vagas + (e.vagas === 1 ? ' vaga' : ' vagas') }; }), quando: hospSo }] : [], o.equipe.length ? [{ nome: 'equipeId', rotulo: 'Cuidador', opcoes: o.equipe.map(function (e) { return { valor: e.id, rotulo: e.nome }; }) }] : [],
+        [{ nome: 'acesso', rotulo: 'Chave e acesso à casa', tipo: 'area', limite: 500, quando: visitaSo, ajuda: 'Onde está a chave, com quem falar na portaria. Não escreva senha de alarme ou de porta: combine por telefone.' }, { nome: 'observacoes', rotulo: 'Observações', tipo: 'area', limite: 1000 }, { nome: 'combinado', rotulo: 'Valor combinado', tipo: 'numero', ajuda: 'Só se for diferente da conta abaixo.' }, { nome: 'resumo', rotulo: 'Total', tipo: 'proprio', criar: function () { return { elemento: resumo, ler: function () { return ''; } }; } }]),
+        { valores: r ? Object.assign({}, r, { animais: r.animais.map(function (a) { return a.id; }), horarios: r.horarios.map(function (h) { return { hora: h }; }), dias: r.dias.map(String), duracaoMin: r.duracaoMin || o.duracao }) : { tipo: 'VISITA', animais: t.animais.map(function (a) { return a.id; }), horarios: [{ hora: '' }], duracaoMin: o.duracao, de: K.hoje(), ate: K.hoje() }, acao: r ? 'Salvar alterações' : 'Salvar reserva', enviar: function (d) { return insistir(gravar, preparar(d)).then(function (n) { j.fechar(); K.aviso(r ? 'Reserva alterada.' : 'Reserva salva. Falta confirmar.'); trocar(n); if (feito) feito(n); else abrir(n.id, n); }); } });
+      f.addEventListener('input', calcular); f.addEventListener('change', calcular); f.addEventListener('click', calcular);
+      j = K.janela(r ? 'Alterar reserva' : 'Reserva para ' + t.nome, f, { larga: true, podeFechar: function () { return f.alterado() ? K.confirmar('Descartar o que foi digitado?', 'As alterações ainda não foram salvas.', 'Descartar', true) : true; } }); calcular();
+    }
+
+    function abrir(id, pronta) {
+      K.detalhe('Reserva', function () { return pronta ? Promise.resolve(pronta) : K.api('reservas.obter', { id: id }); }, function (r, j) {
+        var b = [], hosp = r.tipo === 'HOSPEDAGEM', ativa = r.situacao === 'AGUARDANDO' || r.situacao === 'CONFIRMADA', comecou = !!r.entradaEm || r.visitas.some(function (v) { return v.situacao === 'FEITA' || v.situacao === 'EM_ANDAMENTO'; });
+        function mudou(n, texto) { j.mostrar(n); trocar(n); if (texto) K.aviso(texto); }
+        if (pode() && r.situacao === 'AGUARDANDO') b.push(K.botao('Confirmar reserva', function () { confirmar(r, function (n) { mudou(n, 'Reserva confirmada.'); (n.avisos || []).forEach(function (a) { K.aviso(a, true); }); }); }, 'principal'));
+        if (r.situacao === 'AGUARDANDO') { b.push(K.botao('Copiar proposta', function () { K.copiar(r.proposta); })); if (r.whatsapp) b.push(externo('Mandar no WhatsApp', K.whatsapp(r.whatsapp, r.proposta))); }
+        if (r.situacao === 'CONFIRMADA' || r.situacao === 'CONCLUIDA') b.push(K.botao('Página do tutor', function () { K.verPublico(r.link); }), K.botao('Copiar endereço', function () { K.copiar(K.linkPublico(r.link)); }));
+        if (pode() && ativa && !comecou) b.push(K.botao('Alterar', comOpcoes(function (o) { formulario(o, o.tutores.find(function (t) { return t.id === r.clienteId; }) || { id: r.clienteId, nome: r.clienteNome, animais: r.animais }, r, function (n) { j.mostrar(n); }); })), K.botao('Cancelar reserva', function () { K.pedirMotivo({ titulo: 'Cancelar a reserva?', texto: 'As visitas marcadas e as contas a receber são canceladas.', rota: 'reservas.cancelar', dados: { id: r.id }, acao: 'Cancelar reserva', feito: function (n) { mudou(n, 'Reserva cancelada.'); } }); }, 'perigo'));
+        if (K.pode('visitas', 'TUDO') && r.situacao === 'CONFIRMADA' && comecou) b.push(K.botao('Encerrar antes do fim', function () { K.editar({ titulo: 'Encerrar antes do fim', rota: 'reservas.encerrar', acao: 'Encerrar reserva', feito: 'Reserva encerrada.', valores: { valor: r.total }, antes: el('p', {}, 'O que ainda não foi feito é cancelado. O valor final diminui só o que falta receber.'), preparar: function (d) { d.id = r.id; return d; }, aoSalvar: function (n) { mudou(n); }, campos: [{ nome: 'valor', rotulo: 'Valor final', tipo: 'numero', obrigatorio: true }, { nome: 'motivo', rotulo: 'Motivo', obrigatorio: true, limite: 300 }] }); }));
+        function chave(para, texto) { return K.botao(texto, K.executar('reservas.chave', { id: r.id, para: para }, function (n) { mudou(n, 'Chave atualizada.'); }), 'liso'); }
+        return [el('div', {}, el('h3', {}, K.visita.nomes(r.animais)), el('p', { class: 'vago' }, 'Tutor: ' + r.clienteNome)), K.fichas([['Situação', etiqueta(r)], ['O que é', hosp ? 'Hospedagem, ' + r.espacoNome : 'Visitas de ' + r.duracaoMin + ' minutos'], ['Período', data(r.de) + ' a ' + data(r.ate)], ['Horários', r.horarios.join(', ')], ['Dias', r.dias.map(function (d) { return SEMANA[d]; }).join(', ')], ['Cuidador', r.equipeNome], ['Acesso à casa', r.acesso], ['Observações', r.observacoes], ['Entrada', K.formato.dataHora(r.entradaEm)], ['Saída', K.formato.dataHora(r.saidaEm)], ['Veio junto', r.pertences], ['Motivo', r.motivo]]),
+          hosp || !pode() || r.situacao === 'AGUARDANDO' || r.situacao === 'CANCELADA' ? null : el('div', { class: 'secao-topo' }, el('span', {}, r.chave === 'RECEBIDA' ? 'Chave do tutor com a gente desde ' + data(r.chaveEm) : r.chave === 'DEVOLVIDA' ? 'Chave devolvida em ' + data(r.chaveEm) : 'Chave do tutor não está com a gente'), r.chave === 'RECEBIDA' ? chave('DEVOLVIDA', 'Devolvi a chave') : r.chave ? null : chave('RECEBIDA', 'Recebi a chave')),
+          b.length ? el('div', { class: 'acoes', style: 'justify-content:flex-start' }, b) : null, el('section', { class: 'secao' }, el('h3', {}, 'Valor'), conta(Object.assign({}, r.calculo, { total: r.total }), r.combinado)),
+          r.visitas.length ? el('section', { class: 'secao' }, el('h3', {}, hosp ? 'Dias' : 'Visitas'), el('ul', { class: 'pagos' }, r.visitas.map(function (v) { return el('li', {}, el('span', {}, data(v.data) + (hosp ? '' : ' às ' + v.hora), v.equipeNome ? el('small', {}, v.equipeNome) : null), el('span', { class: 'lado' }, K.visita.etiqueta(v), pode() && !hosp && v.situacao === 'MARCADA' && r.situacao === 'CONFIRMADA' ? [K.botao('Mudar', comOpcoes(function (o) { mudar(o, v); }), 'liso'), K.botao('Cancelar', function () { K.pedirMotivo({ titulo: 'Cancelar esta visita?', texto: data(v.data) + ' às ' + v.hora + '. O valor da reserva não muda.', rota: 'visitas.cancelar', dados: { id: v.id }, acao: 'Cancelar visita', feito: refazer }); }, 'liso')] : null)); }))) : null];
+        function refazer() { K.api('reservas.obter', { id: r.id }).then(function (n) { mudou(n, 'Visita atualizada.'); }); }
+        function mudar(o, v) {
+          var gravar = K.gravador('visitas.mudar'), m, f = K.formulario([{ nome: 'data', rotulo: 'Data', tipo: 'data', meia: true, obrigatorio: true }, { nome: 'hora', rotulo: 'Hora', tipo: 'hora', meia: true, obrigatorio: true }].concat(o.equipe.length ? [{ nome: 'equipeId', rotulo: 'Cuidador', opcoes: o.equipe.map(function (e) { return { valor: e.id, rotulo: e.nome }; }) }] : []), { valores: v, acao: 'Salvar', enviar: function (d) { d.id = v.id; return insistir(gravar, d).then(function () { m.fechar(); refazer(); }); } }); m = K.janela('Mudar visita', f);
+        }
+      }, { larga: true });
+    }
+    function confirmar(r, feito) {
+      var gravar = K.gravador('reservas.confirmar'), j, cobra = r.sugestao.cobra && r.total > 0;
+      var f = K.formulario(cobra ? [{ nome: 'entrada', rotulo: 'Sinal', tipo: 'numero', meia: true, ajuda: 'Zero ou em branco: sem sinal.' }, { nome: 'parcelas', rotulo: 'Parcelas do restante', tipo: 'inteiro', meia: true, obrigatorio: true }, { nome: 'primeiro', rotulo: 'Vencimento do restante', tipo: 'data', obrigatorio: true }] : [], { valores: { entrada: r.sugestao.entrada, parcelas: 1, primeiro: r.sugestao.primeiro }, acao: 'Confirmar reserva', enviar: function (d) { d.id = r.id; return insistir(gravar, d).then(function (n) { j.fechar(); feito(n); }); } });
+      j = K.janela('Confirmar reserva', [el('p', {}, 'Total de ' + dinheiro(r.total) + '. ' + (r.tipo === 'HOSPEDAGEM' ? 'A vaga fica reservada' : 'As visitas entram na agenda') + (cobra ? ' e a conta vai para A receber.' : '.')), f]);
+    }
+  }
+  K.modulo({ nome: 'visitas', telas: [{ rota: 'reservas', grupo: 'Atendimento', titulo: 'Reservas', icone: 'reserva', mostrar: tela }] });
+})();

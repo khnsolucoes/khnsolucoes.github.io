@@ -1,0 +1,9 @@
+/* documentos.css */
+.folha { max-height: 28rem; overflow: auto; padding: 1.25rem; border: 1px solid var(--linha); border-radius: .75rem; background: var(--fundo); overflow-wrap: anywhere; }
+.folha > * { margin: 0 0 .875rem; }
+.folha > :last-child { margin-bottom: 0; }
+.folha h3 { font-size: 1.125rem; text-align: center; }
+.folha h4 { font-size: 1rem; margin-top: 1.25rem; }
+.folha hr { border: 0; border-top: 1px solid var(--borda-campo); }
+.folha mark { padding: 0 .25rem; border-radius: .25rem; background: var(--alerta-fundo); color: var(--alerta); }
+[data-campo="texto"] textarea { min-height: 20rem; }

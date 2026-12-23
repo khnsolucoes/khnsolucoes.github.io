@@ -1,0 +1,16 @@
+{
+  "name": "KHN ERP (painel)",
+  "short_name": "ERP",
+  "lang": "pt-BR",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#1f5fe0",
+  "icons": [
+    {
+      "src": "../icone.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}

@@ -1,0 +1,10 @@
+/* produtos.css — editor de itens */
+.itens { display: grid; gap: .75rem; margin-top: .375rem; }
+.item { display: flex; flex-wrap: wrap; align-items: flex-end; gap: .625rem; }
+.item > div { flex: 1 1 4.5rem; min-width: 0; }
+.item > .c-desc { flex: 4 1 11rem; }
+.item > .c-preco { flex-basis: 6.5rem; }
+.item label { display: block; font-size: .875rem; color: var(--suave); }
+.item .c-total { flex: 1 1 6.5rem; white-space: nowrap; min-height: 2.875rem; font-variant-numeric: tabular-nums; }
+.item .c-total span { display: block; font-size: .875rem; }
+@media (max-width: 40rem) { .item { padding-bottom: .75rem; border-bottom: 1px solid var(--linha); } .item > .c-desc { flex-basis: calc(100% - 3.5rem); } .item > .so-icone { order: 1; } .item > div:not(.c-desc) { order: 2; flex-basis: 40%; } }

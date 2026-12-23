@@ -1,0 +1,3 @@
+/* relatorios.css */
+.periodo-atalhos { align-self: end; }
+.relatorios { display: grid; gap: 2.5rem; margin-top: .75rem; }

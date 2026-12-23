@@ -1,0 +1,9 @@
+/* vitrine.css — pacotes na página do cliente. */
+.vitrine { grid-column: 1 / -1; display: grid; gap: 1rem; margin-top: 1rem; }
+.vitrine h2 { font-size: 1.625rem; letter-spacing: -.015em; }
+.vitrine ul { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(17rem, 100%), 1fr)); gap: 0 clamp(1.5rem, 4vw, 3rem); margin: 0; padding: 0; list-style: none; }
+.vitrine li { display: flex; flex-direction: column; align-items: flex-start; gap: .5rem; padding: 1.25rem 0 1.5rem; border-top: 1px solid var(--linha); }
+.vitrine h3 { font-size: 1.25rem; }
+.vitrine li p { color: var(--suave); }
+.vitrine .preco { margin-top: auto; }
+.vitrine .preco strong { font-size: 1.25rem; color: var(--texto); }

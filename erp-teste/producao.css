@@ -1,0 +1,9 @@
+/* producao.css — uma coluna por etapa; no celular, uma embaixo da outra. */
+.etapas { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(14rem, 1fr); gap: 1rem; overflow-x: auto; padding-bottom: .5rem; }
+.etapa-coluna > h2 { font-size: 1.0625rem; margin-bottom: .625rem; }
+.etapa-coluna ul { list-style: none; margin: 0; padding: 0; display: grid; gap: .5rem; }
+.etapa-coluna li button { width: 100%; display: grid; justify-items: start; gap: .125rem; padding: .75rem .875rem; border: 1px solid var(--linha); border-radius: .75rem; background: var(--folha); color: inherit; font: inherit; text-align: left; cursor: pointer; overflow-wrap: anywhere; }
+.etapa-coluna li button:hover { border-color: var(--acento); }
+.etapa-coluna small { color: var(--suave); font-size: .9375rem; }
+.filtro label { flex: none; }
+@media (max-width: 56rem) { .etapas { grid-auto-flow: row; grid-auto-columns: auto; } }

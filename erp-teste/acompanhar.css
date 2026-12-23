@@ -1,0 +1,3 @@
+/* acompanhar.css */
+.acompanhar-topo { display: flex; align-items: center; gap: 1rem; } .acompanhar-topo p { margin: 0; } .acompanhar-fotos { display: flex; } .acompanhar-fotos:empty { display: none; } .acompanhar-fotos img { width: 4.5rem; height: 4.5rem; border-radius: 50%; object-fit: cover; border: 3px solid var(--fundo); } .acompanhar-fotos img + img { margin-left: -1.25rem; }
+.relato { display: grid; gap: 1rem; padding: 1.25rem; } .relato header p { margin: 0; } .relato-texto { margin: 0; white-space: pre-line; overflow-wrap: anywhere; font-size: 1.0625rem; }

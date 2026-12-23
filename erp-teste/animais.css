@@ -1,0 +1,3 @@
+/* animais.css */
+.retrato { flex: none; width: 2.75rem; height: 2.75rem; border-radius: 50%; object-fit: cover; display: inline-grid; place-items: center; vertical-align: middle; } .retrato.sem { background: var(--relevo); color: var(--suave); } .retrato.sem svg { width: 55%; height: 55%; } .retrato.grande { width: 6rem; height: 6rem; }
+.animal-topo { display: flex; align-items: center; gap: 1.25rem; } .animal-topo p { margin: 0; } .texto-livre { white-space: pre-line; overflow-wrap: anywhere; margin: 0; }
